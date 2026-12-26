@@ -1,4 +1,4 @@
-import { Bell, Crown, Film, Gift, Ghost, LocateFixed, Megaphone, MapPin, Navigation, Radio, Search, SlidersHorizontal, Sparkles, Store, Swords, Minus, Plus, RotateCcw, Unlock, X, Zap } from "lucide-react";
+import { Bell, Crown, Film, Gift, Ghost, LocateFixed, Megaphone, MapPin, Navigation, Radio, Search, Sparkles, Store, Swords, LocateFixed as Recenter, Unlock, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ const VIP_GLOW: PaidAction = { title: "VIP Halo", price: "$4.99/mo", description
 const TAKEOVER: PaidAction = { title: CAMPUS_TAKEOVER.name, price: productPrice(CAMPUS_TAKEOVER), description: "Replace the campus banner with your own message for one hour. It runs only after a verified payment." };
 const boostRow = "flex w-full items-center gap-3 rounded-2xl border border-glass-border px-4 py-3 text-left tap active:tap-active";
 const round = "h-9 w-9 rounded-full bg-background";
+const mapPill = "vz-pill vz-pill-frost h-9 gap-1 px-2 text-[11px] tracking-tight";
 
 export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
   const { session, profile } = useVyzunSession();
@@ -52,8 +53,6 @@ export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
   const [placing, setPlacing] = useState<"pin" | "spot" | null>(null);
   // The pin being moved; null while adding a new one.
   const [editing, setEditing] = useState<CampusPin | null>(null);
-  const [controls, setControls] = useState(false);
-  const controlBox = useRef<HTMLDivElement>(null);
   const [boost, setBoost] = useState(false);
   const [spotlight, setSpotlight] = useState(false);
   const [spotlightNote, setSpotlightNote] = useState<string | null>(null);
@@ -115,14 +114,6 @@ export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
     if (pin.user_id !== myId && !pin.pending) void supabase.rpc("track_pin_events", { _tap: pin.id }).then(() => undefined);
   }, [myId]);
 
-  // The map tools close again after a tap outside them.
-  useEffect(() => {
-    if (!controls) return;
-    const close = (event: PointerEvent) => { if (!controlBox.current?.contains(event.target as Node)) setControls(false); };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [controls]);
-  const mapTool = (run: () => void) => () => { run(); setControls(false); };
   const visible = useMemo(() => filterPins(all ?? [], filter, { ...(friends.data ? { friendIds: friends.data } : {}), near }), [all, filter, friends.data, near]);
   const parsed = useMemo(() => parseMapSearch(query), [query]);
   const placeQuery = parsed?.kind === "place" ? parsed.query : null;
@@ -419,13 +410,20 @@ export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
       </div>
       {searchNote && <p role="status" className="px-1 text-xs text-muted-foreground">{searchNote}</p>}
 
-      <div className="flex gap-2" role="group" aria-label="Filter pins">
-        {FILTERS.map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={filter === value} disabled={value === "near" && locating} onClick={() => chooseFilter(value)}
-            className={cn("glass-surface flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold text-muted-foreground", filter === value && "bg-gradient-vyzun text-primary-foreground")}>
-            {value === "near" && <LocateFixed className="h-3.5 w-3.5" />}{value === "near" && locating ? "Locating…" : label}
-          </button>
-        ))}
+      <div className="flex flex-wrap gap-2">
+        <div className="flex gap-2" role="group" aria-label="Filter pins">
+          {FILTERS.map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={filter === value} disabled={value === "near" && locating} onClick={() => chooseFilter(value)}
+              className={cn("glass-surface flex h-9 items-center gap-1 rounded-full px-3.5 text-xs font-semibold text-muted-foreground", filter === value && "bg-gradient-vyzun text-primary-foreground")}>
+              {value === "near" && <LocateFixed className="h-3.5 w-3.5" />}{value === "near" && locating ? "Locating…" : label}
+            </button>
+          ))}
+        </div>
+        {/* Boost looks like the other pills and only glows while its sheet is open. */}
+        <button type="button" aria-haspopup="dialog" aria-pressed={boost} onClick={() => setBoost(true)}
+          className={cn("glass-surface flex h-9 items-center gap-1 rounded-full px-3.5 text-xs font-semibold text-muted-foreground", boost && "bg-gradient-vyzun text-primary-foreground shadow-[var(--glow-cyan)]")}>
+          <Zap className="h-3.5 w-3.5" />Boost
+        </button>
       </div>
       {filterNote && <p role="status" className="px-1 text-xs text-muted-foreground">{filterNote}</p>}
 
@@ -434,35 +432,21 @@ export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
           <VibeMap ref={map} pins={visible} spots={spots.data ?? []} perks={publicPerks.data ?? noPerks} spotlights={lit.data ?? noSpotlights} myId={myId} placing={placing !== null} onPick={pickSpot} onSelect={selectPin} onSpot={item => setCafeId(item.id)} onSeen={trackSeen} />
         </ErrorBoundary>
 
-        <Button onClick={() => setBoost(true)} aria-haspopup="dialog" className="absolute left-3 top-3 z-10 h-9 rounded-full bg-gradient-vyzun px-3.5 text-xs font-bold text-primary-foreground"><Zap className="h-4 w-4" />Boost</Button>
+        {/* Pinch, scroll and drag move the map; the only control is one recenter button. */}
+        <Button variant="outline" size="icon" aria-label="Recenter map" title="Recenter map" onClick={() => map.current?.reset()} className={cn(round, "absolute right-3 top-3 z-10")}><Recenter className="h-4 w-4" /></Button>
 
-        <div ref={controlBox} className="absolute right-3 top-3 z-10 flex flex-col items-end gap-1">
-          <Button variant="outline" size="icon" aria-label="Map tools" aria-expanded={controls} onClick={() => setControls(open => !open)} className={round}><SlidersHorizontal className="h-4 w-4" /></Button>
-          {controls && <>
-            <Button variant="outline" size="icon" aria-label="Zoom in" onClick={mapTool(() => map.current?.zoomIn())} className={round}><Plus className="h-4 w-4" /></Button>
-            <Button variant="outline" size="icon" aria-label="Zoom out" onClick={mapTool(() => map.current?.zoomOut())} className={round}><Minus className="h-4 w-4" /></Button>
-            <Button variant="outline" size="icon" aria-label="Reset map" onClick={mapTool(() => map.current?.reset())} className={round}><RotateCcw className="h-4 w-4" /></Button>
-          </>}
-        </div>
-
-        {placing && <p role="status" className="absolute inset-x-6 top-16 z-10 rounded-xl bg-background px-3 py-2 text-center text-xs font-semibold">{placing === "spot" ? "Tap the map where your café or spot is" : editing ? "Tap the new spot for your pin" : "Tap any spot to drop your pin"} · <button className="text-cyan underline" onClick={() => { if (placing === "spot") setCafeOpen(true); setPlacing(null); setEditing(null); }}>Cancel</button></p>}
+        {placing && <p role="status" className="absolute inset-x-14 top-3 z-10 rounded-xl bg-background px-3 py-2 text-center text-xs font-semibold">{placing === "spot" ? "Tap the map where your café or spot is" : editing ? "Tap the new spot for your pin" : "Tap any spot to drop your pin"} · <button className="text-cyan underline" onClick={() => { if (placing === "spot") setCafeOpen(true); setPlacing(null); setEditing(null); }}>Cancel</button></p>}
         {pins.isSuccess && <span className="absolute bottom-16 left-3 z-10 rounded-full bg-background px-2.5 py-1 text-[10px] font-semibold">● Live · {visible.length} {visible.length === 1 ? "pin" : "pins"}</span>}
         {pins.isError && <span role="alert" className="absolute bottom-16 left-3 z-10 rounded-full bg-background px-2.5 py-1 text-[10px] font-semibold">Pins couldn't load · <button className="text-cyan underline" onClick={() => void pins.refetch()}>Retry</button></span>}
 
-        <div className="absolute inset-x-3 bottom-3 z-10 grid grid-cols-2 gap-2">
-          <button
-            onClick={() => startPinning()}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-vyzun py-2.5 text-sm font-semibold text-primary-foreground tap active:tap-active"
-          >
-            <MapPin className="h-4 w-4" /> {!mine ? "Pin Yours" : canAddPin ? `Add Pin ${myPins.length + 1}/${plan.perks.pinLimit}` : "Move Pin"} · Free
-          </button>
-          <button
-            onClick={() => onPay({ title: SURPRISE_PACK.name, price: productPrice(SURPRISE_PACK), description: SURPRISE_PACK.blurb })}
-            className="flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-glass-border bg-background px-2 py-2.5 text-sm font-semibold tap active:tap-active"
-          >
-            <Gift className="h-4 w-4 shrink-0 text-magenta" /> <span className="truncate">Surprise Vibe Pack · {productPrice(SURPRISE_PACK)}</span>
-          </button>
-        </div>
+        <button onClick={() => startPinning()} className="vz-pill absolute bottom-3 left-1/2 z-10 -translate-x-1/2 bg-gradient-vyzun px-5 text-primary-foreground">
+          <MapPin className="h-4 w-4" /> {!mine ? "Pin Yours" : canAddPin ? `Add Pin ${myPins.length + 1}/${plan.perks.pinLimit}` : "Move Pin"} · Free
+        </button>
+      </div>
+      <div className="flex flex-wrap justify-center gap-1" role="group" aria-label="Vibe actions">
+        <button type="button" onClick={() => startPinning()} className={cn(mapPill, "flex-auto")}><Ghost className="h-3 w-3 shrink-0 text-magenta" />Free Vibe</button>
+        <button type="button" onClick={() => onPay({ title: SURPRISE_PACK.name, price: productPrice(SURPRISE_PACK), description: SURPRISE_PACK.blurb })} className={cn(mapPill, "flex-auto")}><Gift className="h-3 w-3 shrink-0 text-magenta" />Surprise Vibe</button>
+        <button type="button" onClick={() => onPay({ title: VIBE_BOOST.name, price: productPrice(VIBE_BOOST), description: `${VIBE_BOOST.blurb} Delivered only after a verified payment.` })} className={cn(mapPill, "flex-auto")}><Sparkles className="h-3 w-3 shrink-0 text-magenta" />Vibe Boost · {productPrice(VIBE_BOOST)}</button>
       </div>
       <ActionDialog title={spot ? (editing ? "Move your pin" : "Drop your pin") : null} description={`Visible to everyone on the Campus Map for ${plan.perks.pinHours} hours.`} onClose={() => { setSpot(null); setEditing(null); }}>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Pin emoji">
@@ -564,10 +548,6 @@ export function CampusRadar({ onPay }: { onPay: (a: PaidAction) => void }) {
         </>}
       </ActionDialog>
       <ActionDialog title={notice ? "Campus Map" : null} description={notice ?? undefined} onClose={() => setNotice(null)} />
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" onClick={() => startPinning()} className="h-auto border-magenta/50 py-3"><Ghost className="h-4 w-4 text-magenta" />Free Vibe Drop</Button>
-        <Button variant="outline" onClick={() => onPay({ title: VIBE_BOOST.name, price: productPrice(VIBE_BOOST), description: `${VIBE_BOOST.blurb} Delivered only after a verified payment.` })} className="h-auto border-magenta/50 py-3"><Sparkles className="h-4 w-4 text-magenta" />Vibe Boost · {productPrice(VIBE_BOOST)}</Button>
-      </div>
 
       <button
         onClick={() =>

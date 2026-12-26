@@ -25,9 +25,17 @@ export const scanAura = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({
     mode: z.enum(["secrets", "love", "future"]),
     photo: z.string().startsWith("data:image/jpeg;base64,").max(2_500_000),
+    /** Start of the caller's local day (ms); the daily limit is counted from it. */
+    dayStart: z.number().int().positive(),
   }).parse(input))
   .handler(async ({ data, context }) => {
     setResponseHeader("Cache-Control", "no-store");
+    // One Aura Scan and one Aura Card per day: a local day starts at most 24 hours before now.
+    const now = Date.now();
+    const since = new Date(Math.min(now, Math.max(data.dayStart, now - 24 * 60 * 60 * 1000))).toISOString();
+    const { count, error: limitError } = await context.supabase.from("aura_cards").select("id", { count: "exact", head: true }).eq("user_id", context.userId).gte("created_at", since);
+    if (limitError) return { ok: false as const, error: "Your scan couldn't be checked. Try again." };
+    if ((count ?? 0) > 0) return { ok: false as const, limit: true as const, error: "You've already scanned today. Your next Aura Scan unlocks at midnight." };
     const key = process.env["LOVABLE_API_KEY"];
     if (!key) return { ok: false as const, error: "AI scanning is not connected yet." };
     const { createResponsesCall } = await import("@/lib/ai/responses.server");

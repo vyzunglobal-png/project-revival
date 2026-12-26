@@ -61,3 +61,42 @@ export function useBlockActions(userId?: string) {
   }
   return { setBlocked };
 }
+
+export type SoftRestriction = "mute" | "restrict";
+export const myRestrictionsKey = (userId?: string) => ["my-restrictions", userId] as const;
+type Restrictions = { mute: Set<string>; restrict: Set<string> };
+
+/** People I muted or restricted (my own rows only). Neither is shown to the other person. */
+export function useMyRestrictions(userId?: string) {
+  return useQuery({
+    queryKey: myRestrictionsKey(userId), enabled: !!userId, staleTime: 5 * 60_000,
+    queryFn: async (): Promise<Restrictions> => {
+      const { data, error } = await supabase.from("user_restrictions").select("target_id,kind").eq("user_id", userId ?? "").in("kind", ["mute", "restrict"]);
+      if (error) throw error;
+      const out: Restrictions = { mute: new Set(), restrict: new Set() };
+      for (const row of data ?? []) if (row.kind === "mute" || row.kind === "restrict") out[row.kind].add(row.target_id);
+      return out;
+    },
+  });
+}
+
+/** Mute hides someone's activity from my notifications; Restrict also hides their chats from my Messages. */
+export function useRestrictionActions(userId?: string) {
+  const cache = useQueryClient();
+  const key = myRestrictionsKey(userId);
+  async function setRestriction(targetId: string, kind: SoftRestriction, on: boolean): Promise<string | null> {
+    if (!userId) return "Sign in first.";
+    if (targetId === userId) return "That's you.";
+    const before = cache.getQueryData<Restrictions>(key);
+    const next: Restrictions = { mute: new Set(before?.mute), restrict: new Set(before?.restrict) };
+    if (on) next[kind].add(targetId); else next[kind].delete(targetId);
+    cache.setQueryData(key, next);
+    const { error } = on
+      ? await supabase.from("user_restrictions").insert({ user_id: userId, target_id: targetId, kind })
+      : await supabase.from("user_restrictions").delete().eq("user_id", userId).eq("target_id", targetId).eq("kind", kind);
+    if (error && error.code !== "23505") { cache.setQueryData(key, before); return "That didn't save. Try again."; }
+    void cache.invalidateQueries({ queryKey: ["direct-chats", userId] });
+    return null;
+  }
+  return { setRestriction };
+}

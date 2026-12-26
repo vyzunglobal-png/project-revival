@@ -25,6 +25,7 @@ import { useVyzunSession } from "@/hooks/use-vyzun-session";
 import { attachLocalCachePersistence } from "@/lib/local-cache";
 import { AppFooter } from "@/components/vyzun/AppFooter";
 import { SupportHost } from "@/components/vyzun/SupportHost";
+import { MfaGate } from "@/components/vyzun/MfaGate";
 
 function NotFoundComponent() {
   return (
@@ -110,7 +111,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "theme-color", content: "#0b0918" },
+      { name: "theme-color", content: "#070711" },
     ],
     links: [
       {
@@ -165,9 +166,6 @@ function RootComponent() {
 }
 
 const PUBLIC_LEGAL_PATHS = ["/privacy", "/terms", "/pricing", "/refund"];
-/** Full-height screens (video feed, open chats) keep their whole viewport; every other screen ends with the shared footer. */
-const FOOTERLESS_PATHS = ["/reels", "/messages", "/secrets/chat", "/audio"];
-
 function VyzunShell({ children }: { children: ReactNode }) {
   const { state } = useVyzun();
   const { session } = useVyzunSession();
@@ -192,9 +190,9 @@ function VyzunShell({ children }: { children: ReactNode }) {
   return (
     <div className="vyzun-app min-h-dvh">
       {children}
-      {!FOOTERLESS_PATHS.some((path) => pathname.startsWith(path)) && <AppFooter className="-mt-24 pb-28" />}
       <BottomNav />
       <LiveNotifications uid={session?.user.id} />
+      <MfaGate userId={session?.user.id} />
       <Toaster position="top-center" />
     </div>
   );

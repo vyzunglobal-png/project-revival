@@ -113,3 +113,26 @@ export function formatShiftCountdown(ms: number) {
   const total = Math.max(0, Math.floor(ms / 60_000));
   return `${String(Math.floor(total / 60)).padStart(2, "0")}h ${String(total % 60).padStart(2, "0")}m`;
 }
+
+
+/** True when `timestamp` (ms) falls on the local calendar day `day` (e.g. 2026-11-10). */
+export function isOnLocalDay(timestamp: number | null | undefined, day: string) {
+  return typeof timestamp === "number" && timestamp > 0 && localDayKey(new Date(timestamp)) === day;
+}
+
+/**
+ * One Aura Scan and one Aura Card per local day. Returns the card scanned today,
+ * or null when today's scan hasn't happened yet, so no card, score or countdown is shown before it.
+ */
+export function todaysAuraCard<T extends { createdAt: number }>(cards: readonly (T | null | undefined)[], day: string | null): T | null {
+  if (!day) return null;
+  for (const card of cards) if (card && isOnLocalDay(card.createdAt, day)) return card;
+  return null;
+}
+
+/** Milliseconds at the start of the local day containing `now`. */
+export function localDayStart(now: Date) {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  return start.getTime();
+}

@@ -74,7 +74,7 @@ export function SendSecretPanel({ username, initialTo = "" }: { username: string
       <div className="glass-card space-y-4 p-4">
         <div className="min-w-0 space-y-1">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Your anonymous link</p>
-          <p className="text-gradient-secret truncate text-sm font-bold" title={link}>vyzun.app/ask/@{handle}</p>
+          <p className="text-gradient truncate text-sm font-bold" title={link}>vyzun.app/ask/@{handle}</p>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Button variant="linkCopy" onClick={copy} disabled={!origin}>

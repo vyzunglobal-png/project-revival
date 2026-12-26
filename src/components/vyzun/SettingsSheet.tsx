@@ -19,6 +19,8 @@ import {
   Globe,
   Heart,
   HelpCircle,
+  Receipt,
+  RotateCcw,
   Info,
   KeyRound,
   Languages,
@@ -52,8 +54,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { deleteMyAccount, savePreferences } from "@/lib/vyzun-account.functions";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
-import { SUPPORT_EMAIL, inviteLink, supportMailto } from "@/lib/vyzun-links";
+import { SUPPORT_EMAIL, SUPPORT_BACKUP_EMAIL, inviteLink, supportMailto } from "@/lib/vyzun-links";
 import { openSupport } from "@/lib/support";
+import { toast } from "sonner";
+import { haptic, uiSound } from "@/lib/feedback";
+import { BlockedAccountsDialog, ConfirmDialog, GuidelinesDialog, PasswordDialog, SessionsDialog, TwoFactorDialog } from "./SettingsDialogs";
 
 type Props = {
   open: boolean;
@@ -149,7 +154,7 @@ function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
       role="switch"
       aria-checked={on}
       aria-label={label}
-      onClick={() => onChange(!on)}
+      onClick={() => { haptic(15); uiSound(); onChange(!on); }}
       className={cn(
         "relative h-6 w-11 rounded-full border border-glass-border transition-colors tap active:tap-active",
         on ? "bg-gradient-vyzun" : "bg-muted/40",
@@ -235,7 +240,9 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
-  const [notice, setNotice] = useState<string | null>(null);
+  const setNotice = (message: string) => { toast(message, { id: "settings-notice" }); };
+  const [dialog, setDialog] = useState<null | "password" | "2fa" | "sessions" | "blocked" | "guidelines" | "logout" | "reset">(null);
+  const [working, setWorking] = useState(false);
   const [draft, setDraft] = useState({
     displayName: state.profile.displayName,
     username: state.profile.username,
@@ -318,9 +325,57 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
 
   /** Local-first; mirrored to the account when signed in. */
   const syncPrefs = (data: Record<string, unknown>) => {
-    if (!isAuthenticated) return;
-    void Promise.resolve(savePreferences({ data } as never)).catch(() => undefined);
+    if (!isAuthenticated) { toast.success("Saved on this device.", { id: "settings-saved" }); return; }
+    void Promise.resolve(savePreferences({ data } as never))
+      .then(result => { if (result.ok) toast.success("Saved.", { id: "settings-saved" }); else toast.error("That setting couldn't be saved to your account. Try again.", { id: "settings-saved" }); })
+      .catch(() => toast.error("That setting couldn't be saved to your account. Try again.", { id: "settings-saved" }));
   };
+  const savedHere = () => toast.success("Saved on this device.", { id: "settings-saved" });
+
+  async function logOut() {
+    setWorking(true);
+    const { error } = await supabase.auth.signOut();
+    setWorking(false);
+    if (error) { toast.error("You couldn't be logged out. Check your connection and try again."); return; }
+    setDialog(null);
+    toast.success("You're logged out.");
+    onClose();
+  }
+
+  function resetDevice() {
+    setWorking(true);
+    reset();
+    setWorking(false);
+    setDialog(null);
+    toast.success("This device was reset. Welcome back to the start.");
+    onClose();
+  }
+
+  async function downloadData() {
+    try {
+      const account: Record<string, unknown> = {};
+      if (session) {
+        const uid = session.user.id;
+        const [profile, preferences, cards, restrictions] = await Promise.all([
+          supabase.from("profiles").select("*").eq("id", uid).maybeSingle(),
+          supabase.from("user_preferences").select("*").eq("user_id", uid).maybeSingle(),
+          supabase.from("aura_cards").select("id,mode,score,rarity,percentile,headline,lines,created_at").eq("user_id", uid).order("created_at", { ascending: false }).limit(200),
+          supabase.from("user_restrictions").select("target_id,kind,created_at").eq("user_id", uid).limit(500),
+        ]);
+        Object.assign(account, { email: session.user.email ?? null, profile: profile.data, preferences: preferences.data, auraCards: cards.data ?? [], restrictions: restrictions.data ?? [] });
+      }
+      const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), device: state, account }, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "vyzun-my-data.json";
+      document.body.append(a); a.click(); a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast.success(session ? "Your account and device data was downloaded." : "Your on-device data was downloaded.");
+    } catch (error) {
+      console.error("[settings] data export failed", error);
+      toast.error("The download couldn't be made on this device.");
+    }
+  }
 
   const langs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -354,7 +409,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
   return (
     <>
     {cropping && <AvatarCropper file={cropping} onCancel={() => setCropping(null)} onSave={f => { setCropping(null); void changeAvatar(f); }} />}
-    <div role="dialog" aria-modal="true" aria-label={t("settings.title")} className="vz-modal-backdrop vz-settings-modal fixed inset-0 z-50 flex items-end">
+    <div role="dialog" aria-modal="true" aria-label={t("settings.title")} className="vz-dark-scope vz-modal-backdrop vz-settings-modal fixed inset-0 z-50 flex items-end">
       <div className="glass-card vz-modal-surface max-h-[85dvh] w-full overflow-y-auto overflow-x-hidden rounded-b-none p-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
         <header className="flex items-center gap-3">
           <button onClick={onClose} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-glass-border tap active:tap-active">
@@ -367,12 +422,6 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
             </p>
           </div>
         </header>
-
-        {notice && (
-          <p className="mt-3 rounded-xl border border-glass-border px-3 py-2 text-[11px] text-muted-foreground">
-            {notice}
-          </p>
-        )}
 
         <div className="mt-4 space-y-3">
           {/* A. Account & Profile */}
@@ -443,7 +492,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
                   {state.profile.verified ? "Active" : "Review"}
                 </span>
               }
-              onClick={() => setNotice("Verification requests open after your account is signed in and reviewed.")}
+              onClick={() => { if (state.profile.verified || cloud?.is_verified) { setNotice("Your account is already VYZUN Verified."); return; } if (!isAuthenticated) { setNotice("Sign in first, then request verification."); return; } openSupport(`VYZUN Verified request for @${cloud?.username ?? state.profile.username}`); }}
             />
             <Row
               icon={<Link2 className="h-4 w-4 text-violet" />}
@@ -455,7 +504,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
               }
               right={<AtSign className="h-4 w-4 opacity-60" />}
               onClick={() => {
-                if (isAuthenticated) { setNotice("Your sign-in method is managed from your account."); return; }
+                if (isAuthenticated) { const providers = (session?.user.app_metadata?.["providers"] as string[] | undefined)?.join(", ") || session?.user.app_metadata?.["provider"] || "email"; setNotice(`Signed in with ${String(providers)} · ${session?.user.email ?? session?.user.phone ?? "your account"}`); return; }
                 onClose();
                 update({ onboarded: false }); // reopens sign-in (email, Google or phone)
               }}
@@ -465,28 +514,19 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
               label="Two-factor authentication"
               hint="Add a second step at sign-in"
               right={<span className="text-[10px] text-muted-foreground">Setup</span>}
-              onClick={() => setNotice("Two-factor setup requires a signed-in account.")}
+              onClick={() => { if (!isAuthenticated) { setNotice("Sign in to turn on two-factor authentication."); return; } setDialog("2fa"); }}
             />
             <Row
               icon={<Smartphone className="h-4 w-4 text-cyan" />}
               label="Active sessions"
               hint="Devices currently signed in"
-              onClick={() => setNotice(isAuthenticated ? "This device is your current session." : "No account sessions — you're a guest on this device.")}
+              onClick={() => { if (!isAuthenticated) { setNotice("No account sessions — you're a guest on this device."); return; } setDialog("sessions"); }}
             />
             <Row
               icon={<KeyRound className="h-4 w-4 text-violet" />}
               label="Change password"
-              onClick={() => {
-                if (!session?.user.email) {
-                  setNotice("Add an email to your account to set a password.");
-                  return;
-                }
-                void supabase.auth
-                  .resetPasswordForEmail(session.user.email)
-                  .then(({ error }) =>
-                    setNotice(error ? "Could not send the reset link." : "Password reset link sent to your email."),
-                  );
-              }}
+              hint="Set a new password"
+              onClick={() => { if (!isAuthenticated) { setNotice("Sign in to set a password."); return; } setDialog("password"); }}
             />
           </Section>
 
@@ -518,7 +558,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
               icon={<Sparkles className="h-4 w-4 text-violet" />}
               label="Creator eligibility & payout settings"
               hint="Bank account (ACH / Wire) or connected payout account and tax info"
-              onClick={() => setNotice("Payout details are collected securely once a payout provider is connected.")}
+              onClick={() => { toast("Payout details are collected in the Creator Dashboard once a payout provider is connected.", { id: "settings-notice" }); onClose(); onOpenCreator?.(); }}
             />
           </Section>
 
@@ -545,7 +585,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
                 <Toggle
                   on={s.crushMatcher}
                   label="Crush Matcher"
-                  onChange={(v) => setSettings({ crushMatcher: v })}
+                  onChange={(v) => { setSettings({ crushMatcher: v }); savedHere(); }}
                 />
               }
             />
@@ -580,27 +620,14 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
             <Row
               icon={<Ban className="h-4 w-4 text-destructive" />}
               label="Blocked & muted accounts"
-              hint={`${s.blocked.length} blocked · ${s.muted.length} muted`}
-              onClick={() => setNotice("Block or mute someone from their profile or a chat to see them listed here.")}
+              hint="See and undo blocks, mutes and restrictions"
+              onClick={() => setDialog("blocked")}
             />
             <Row
               icon={<Download className="h-4 w-4 text-cyan" />}
               label={t("settings.downloadData")}
-              hint="Export what this device holds"
-              onClick={() => {
-                try {
-                  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = "vyzun-my-data.json";
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  setNotice("Your on-device data was exported.");
-                } catch {
-                  setNotice("Export is unavailable on this device.");
-                }
-              }}
+              hint={isAuthenticated ? "Your account and device data as a file" : "Export what this device holds"}
+              onClick={() => void downloadData()}
             />
           </Section>
 
@@ -725,12 +752,12 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
             <Row
               icon={<Vibrate className="h-4 w-4 text-violet" />}
               label="Haptics"
-              right={<Toggle on={s.haptics} label="Haptics" onChange={(v) => setSettings({ haptics: v })} />}
+              right={<Toggle on={s.haptics} label="Haptics" onChange={(v) => { setSettings({ haptics: v }); savedHere(); }} />}
             />
             <Row
               icon={<Volume2 className="h-4 w-4 text-cyan" />}
               label="UI sound effects"
-              right={<Toggle on={s.uiSounds} label="UI sounds" onChange={(v) => setSettings({ uiSounds: v })} />}
+              right={<Toggle on={s.uiSounds} label="UI sounds" onChange={(v) => { setSettings({ uiSounds: v }); savedHere(); }} />}
             />
             <Row
               icon={<Sparkles className="h-4 w-4 text-magenta" />}
@@ -805,18 +832,19 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
             <Row
               icon={<HelpCircle className="h-4 w-4 text-cyan" />}
               label={t("settings.help")}
-              hint={SUPPORT_EMAIL}
+              hint={`${SUPPORT_EMAIL} · CC ${SUPPORT_BACKUP_EMAIL}`}
               onClick={() => openSupport("VYZUN Help")}
             />
             <Row
               icon={<FileText className="h-4 w-4 text-violet" />}
               label={t("settings.report")}
-              onClick={() => setNotice("Tell us what happened from the report control on any post, chat or profile.")}
+              hint="Send the details to our support team"
+              onClick={() => openSupport("Report a problem")}
             />
             <Row
               icon={<ShieldCheck className="h-4 w-4 text-cyan" />}
               label={t("settings.guidelines")}
-              onClick={() => setNotice("VYZUN removes harassment, doxxing and non-original content.")}
+              onClick={() => setDialog("guidelines")}
             />
             <Row
               icon={<FileText className="h-4 w-4 text-magenta" />}
@@ -830,6 +858,17 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
               onClick={() => { onClose(); void navigate({ to: "/terms" }); }}
             />
             <Row
+              icon={<Receipt className="h-4 w-4 text-cyan" />}
+              label={t("settings.pricing")}
+              hint="Every optional paid feature and its fixed price"
+              onClick={() => { onClose(); void navigate({ to: "/pricing" }); }}
+            />
+            <Row
+              icon={<RotateCcw className="h-4 w-4 text-magenta" />}
+              label={t("settings.refund")}
+              onClick={() => { onClose(); void navigate({ to: "/refund" }); }}
+            />
+            <Row
               icon={<Info className="h-4 w-4 text-muted-foreground" />}
               label={t("settings.version")}
               hint={`VYZUN ${APP_VERSION} · ${isAuthenticated ? "Cloud connected" : "Local device mode"}`}
@@ -839,24 +878,13 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
           {/* G. Account actions */}
           <div className="space-y-2 pt-1">
             <button
-              onClick={() => {
-                void supabase.auth.signOut().then(() => {
-                  onClose();
-                });
-              }}
-              disabled={!isAuthenticated}
-              className={cn(
-                "flex w-full items-center justify-center gap-2 rounded-xl border border-glass-border py-2.5 text-sm tap active:tap-active",
-                !isAuthenticated && "opacity-50",
-              )}
+              onClick={() => { if (!isAuthenticated) { setNotice("You're not signed in on this device."); return; } setDialog("logout"); }}
+              className={cn("flex w-full items-center justify-center gap-2 rounded-xl border border-glass-border py-2.5 text-sm tap active:tap-active", !isAuthenticated && "opacity-60")}
             >
               <LogOut className="h-4 w-4" /> {isAuthenticated ? t("settings.logout") : t("settings.notSignedIn")}
             </button>
             <button
-              onClick={() => {
-                reset();
-                onClose();
-              }}
+              onClick={() => setDialog("reset")}
               className="w-full rounded-xl border border-glass-border py-2.5 text-sm tap active:tap-active"
             >
               {t("settings.reset")}
@@ -878,7 +906,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
       </div>
 
       {confirmDelete && (
-        <div role="dialog" aria-modal="true" aria-label={t("settings.deleteTitle")} className="vz-modal-backdrop fixed inset-0 z-[60] grid place-items-center p-5">
+        <div role="dialog" aria-modal="true" aria-label={t("settings.deleteTitle")} className="vz-dark-scope vz-modal-backdrop fixed inset-0 z-[60] grid place-items-center p-5">
           <div className="glass-card vz-modal-surface w-full max-w-sm p-5">
             <h3 className="font-display text-base font-semibold">{t("settings.deleteTitle")}</h3>
             <p className="mt-2 text-sm text-muted-foreground">
@@ -906,6 +934,7 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
                     await supabase.auth.signOut().catch(() => undefined);
                     reset();
                     setConfirmDelete(false);
+                    toast.success("Your account was deleted.");
                     onClose();
                   } catch {
                     setNotice(t("settings.deleteFailed"));
@@ -923,6 +952,13 @@ export function SettingsSheet({ open, onClose, onOpenPrime, onOpenCreator }: Pro
         </div>
       )}
     </div>
+    <ConfirmDialog title={dialog === "logout" ? "Log out of VYZUN?" : null} body="You'll need to sign in again to see your chats, secrets and Reels." confirmLabel="Log out" busyLabel="Logging out…" busy={working} onConfirm={() => void logOut()} onClose={() => setDialog(null)} />
+    <ConfirmDialog title={dialog === "reset" ? "Reset this device?" : null} body="This clears everything VYZUN saved on this device (theme, language, guest profile and scans) and restarts the welcome steps. Your account is not deleted." confirmLabel="Reset device" busyLabel="Resetting…" danger busy={working} onConfirm={resetDevice} onClose={() => setDialog(null)} />
+    <PasswordDialog open={dialog === "password"} onClose={() => setDialog(null)} />
+    <TwoFactorDialog open={dialog === "2fa"} onClose={() => setDialog(null)} />
+    <SessionsDialog open={dialog === "sessions"} lastSignIn={session?.user.last_sign_in_at} onClose={() => setDialog(null)} />
+    <BlockedAccountsDialog open={dialog === "blocked"} userId={session?.user.id} onClose={() => setDialog(null)} />
+    <GuidelinesDialog open={dialog === "guidelines"} onClose={() => setDialog(null)} onReport={() => { setDialog(null); openSupport("Report a problem"); }} />
     </>
   );
 }

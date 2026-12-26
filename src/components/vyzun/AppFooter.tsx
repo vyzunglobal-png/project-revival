@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 const link = "font-semibold text-foreground underline-offset-2 hover:underline";
 
-/** The same footer on every screen: VYZUN (vyzun.app) · Pricing · Terms · Privacy · Refund · Support · support@vyzun.app */
+/** Legal links for the welcome screens only. Inside the app they live in Settings → Support & Legal, never above the bottom navigation. */
 export function AppFooter({ className }: { className?: string }) {
   return (
     <footer className={cn("mx-auto max-w-2xl px-5 py-6 text-center text-[11px] leading-relaxed text-muted-foreground", className)}>

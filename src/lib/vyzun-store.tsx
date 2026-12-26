@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { setFeedbackPrefs } from "@/lib/feedback";
 import { isRtl, resolveLanguage, translate, type I18nKey } from "@/lib/i18n";
 
 /* ------------------------------------------------------------------ *
@@ -264,6 +265,11 @@ export function VyzunProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     root.classList.toggle("theme-light", state.theme === "light-glass");
   }, [state.theme]);
+
+  useEffect(() => {
+    setFeedbackPrefs({ haptics: state.settings.haptics, sounds: state.settings.uiSounds });
+    document.documentElement.classList.toggle("vz-reduce-motion", state.settings.reducedMotion);
+  }, [state.settings.haptics, state.settings.uiSounds, state.settings.reducedMotion]);
 
   useEffect(() => {
     const root = document.documentElement;

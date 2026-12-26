@@ -1,3 +1,4 @@
+import { haptic } from "@/lib/feedback";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -9,9 +10,9 @@ export function MessageActionTrigger({ onActions, children, className }: { onAct
   function cancel() { if (timer.current !== null) clearTimeout(timer.current); timer.current = null; }
   useEffect(() => cancel, []);
   return <Button variant="ghost" aria-label="Message options" className={cn("vz-no-select h-auto whitespace-normal text-left", className)}
-    onTouchStart={() => { cancel(); held.current = false; timer.current = setTimeout(() => { held.current = true; navigator.vibrate?.(40); onActions(); }, 500); }}
+    onTouchStart={() => { cancel(); held.current = false; timer.current = setTimeout(() => { held.current = true; haptic(40); onActions(); }, 500); }}
     onTouchEnd={cancel} onTouchMove={cancel} onTouchCancel={cancel}
-    onContextMenu={event => { event.preventDefault(); cancel(); held.current = true; navigator.vibrate?.(40); onActions(); }}
+    onContextMenu={event => { event.preventDefault(); cancel(); held.current = true; haptic(40); onActions(); }}
     onClick={() => { cancel(); if (held.current) { held.current = false; return; } onActions(); }}>
     {children}
   </Button>;

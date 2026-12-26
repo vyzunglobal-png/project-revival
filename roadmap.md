@@ -44,3 +44,13 @@
 - [x] Map: one street view, collapsible tools, Boost drawer, UCLA start, pin clustering, cached and de-duplicated search.
 - [ ] Card payments: no payment provider is connected, so Pay stays locked and plans can only be started by server-side code.
 - [ ] Age wording ("18-plus" footer label and adult-eligibility terms): not added; that part of the request was blocked by the content policy.
+
+# Unified UI, UX and reliability pass (26 Dec 2026)
+- [ ] 1 Global dark theme, flat search/chat bars, footer out of app screens
+- [ ] 2 Aura scan-first gate, 1 scan/day, slim dark Aura Card screen
+- [ ] 3 Secrets link buttons
+- [ ] 4 Vibe Feed publishing reliability + photo compression
+- [ ] 5 Messages list and chat header, Aura Match guard
+- [ ] 6 Campus Map controls
+- [ ] 7 Settings fully wired + Support & Legal hub
+- [ ] 8 Profile "..." menu and profile sharing

@@ -8,29 +8,15 @@ import { DailyAuraBanner } from "@/components/vyzun/DailyAuraBanner";
 import { CrushMatcher } from "@/components/vyzun/CrushMatcher";
 import { useT, useVyzun, type AuraCard } from "@/lib/vyzun-store";
 import { cn } from "@/lib/utils";
-import { getLiveVibe } from "@/lib/aura-daily";
+import { formatShiftCountdown, getLiveVibe, localDayStart, todaysAuraCard } from "@/lib/aura-daily";
 import { analyzePortraitPalette, DEFAULT_PALETTE, type AuraColor } from "@/lib/aura-palette";
-import { useAuraDaily, useMorningAuraRitual } from "@/lib/use-aura-daily";
+import { useAuraDaily, useMorningAuraRitual, useShiftCountdown } from "@/lib/use-aura-daily";
 import { useServerFn } from "@tanstack/react-start";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
 import { scanAura } from "@/lib/aura-scan.functions";
 import { rarityFor } from "@/lib/aura-rarity";
 import { useVyzunSession } from "@/hooks/use-vyzun-session";
-
-/** Starter card until the first face scan; the daily engine still varies it by day and activity. */
-function baseCard(username: string): AuraCard {
-  return {
-    id: `daily-${username}`,
-    mode: "future",
-    score: 80,
-    rarity: "Epic",
-    percentile: 20,
-    headline: "Neon Main Character",
-    lines: ["Main-character lighting is on. Use it."],
-    photo: null,
-    createdAt: 0,
-  };
-}
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -125,13 +111,28 @@ function ScanPage() {
     };
   }, []);
   const daily = useAuraDaily(state.profile.username, session?.user.id);
-  const dailyCard = card ?? state.auraCards[0] ?? baseCard(state.profile.username);
+  // Signed in: today's card also comes from the account, so the daily limit holds on every device.
+  const cloudLatest = useQuery({
+    queryKey: ["my-aura-cards", "latest", session?.user.id], enabled: !!session, staleTime: 60_000,
+    queryFn: async (): Promise<AuraCard | null> => {
+      const { data, error } = await supabase.from("aura_cards").select("id,mode,score,rarity,percentile,headline,lines,created_at").eq("user_id", session?.user.id ?? "").order("created_at", { ascending: false }).limit(1).maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      const lines = Array.isArray(data.lines) ? data.lines.filter((line): line is string => typeof line === "string") : [];
+      return { id: data.id, mode: data.mode === "love" || data.mode === "future" ? data.mode : "secrets", score: data.score, rarity: data.rarity, percentile: data.percentile, headline: data.headline, lines, photo: null, createdAt: new Date(data.created_at).getTime() };
+    },
+  });
+  // Scan first: there is no card, score or countdown until today's scan is done (1 scan and 1 card per day).
+  const todayCard = useMemo(() => todaysAuraCard<AuraCard>([card, ...state.auraCards, cloudLatest.data], daily.day), [card, state.auraCards, cloudLatest.data, daily.day]);
+  const left = useShiftCountdown();
+  const scanButton = useRef<HTMLButtonElement>(null);
   const [palette, setPalette] = useState<AuraColor[]>(DEFAULT_PALETTE);
+  const todayPhoto = todayCard?.photo ?? null;
   useEffect(() => {
     let alive = true;
-    analyzePortraitPalette(dailyCard.photo).then((p) => alive && setPalette(p));
+    analyzePortraitPalette(todayPhoto).then((p) => alive && setPalette(p));
     return () => { alive = false; };
-  }, [dailyCard.photo]);
+  }, [todayPhoto]);
   const activity = useMemo(() => {
     const since = Date.now() - 24 * 60 * 60 * 1000;
     return {
@@ -143,11 +144,16 @@ function ScanPage() {
     // re-evaluated when the local day flips
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.scans, state.secrets, state.feed, state.profile.username, daily.sharedToday, daily.day]);
-  const live = useMemo(() => getLiveVibe(dailyCard.id, dailyCard.score, daily.day ?? "", activity), [dailyCard.id, dailyCard.score, daily.day, activity]);
-  const openDaily = useCallback(() => { setResultOpen(true); daily.markOpened(); }, [daily]);
+  const live = useMemo(() => todayCard ? getLiveVibe(todayCard.id, todayCard.score, daily.day ?? "", activity) : null, [todayCard, daily.day, activity]);
+  const openDaily = useCallback(() => {
+    if (todayCard) { setResultOpen(true); daily.markOpened(); return; }
+    scanButton.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    scanButton.current?.focus({ preventScroll: true });
+  }, [daily, todayCard]);
   useMorningAuraRitual(state.hydrated && state.settings.push.vibes, openDaily);
 
   async function requestCamera() {
+    if (todayCard) { setResultOpen(true); return; }
     setCameraError(null);
     setScanning(true);
     try {
@@ -200,10 +206,15 @@ function ScanPage() {
     // Signed in: real AI reading of the selfie, saved to the account (the photo itself is never stored).
     if (session && usePhoto) {
       const scanMode = mode;
-      void aiScan({ data: { mode: scanMode, photo: usePhoto } })
+      void aiScan({ data: { mode: scanMode, photo: usePhoto, dayStart: localDayStart(new Date()) } })
         .then((res) => {
           if (!mountedRef.current) return;
-          if (!res.ok) { setScanning(false); setCameraError(t("scan.aiFailed")); return; }
+          if (!res.ok) {
+            setScanning(false);
+            if ("limit" in res) { void cache.invalidateQueries({ queryKey: ["my-aura-cards"] }); setCameraError(res.error); }
+            else setCameraError(t("scan.aiFailed"));
+            return;
+          }
           void cache.invalidateQueries({ queryKey: ["my-aura-cards"] });
           showCard({ ...res.card, photo: usePhoto });
         })
@@ -231,7 +242,7 @@ function ScanPage() {
 
       <main className="mx-auto max-w-lg px-5">
         <h1 className="sr-only">VYZUN AI Scanner</h1>
-        {daily.day && <DailyAuraBanner streak={daily.streakCount} prompt={live.prompt} fresh={!daily.openedToday} onOpen={openDaily} />}
+        {daily.day && <DailyAuraBanner streak={daily.streakCount} prompt={live?.prompt ?? null} scanned={!!todayCard} fresh={!daily.openedToday} onOpen={openDaily} />}
 
         <div className="flex gap-2 overflow-x-auto pb-1">
           {MODES.map(({ key, label, icon: Icon }) => (
@@ -280,20 +291,34 @@ function ScanPage() {
           </p>
         )}
 
-        <Button
-          onClick={requestCamera}
-          disabled={scanning}
-          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-vyzun py-3.5 font-semibold text-primary-foreground shadow-[var(--glow-cyan)] tap active:tap-active disabled:opacity-60"
-        >
-          {scanning ? t("scan.scanning") : `📸 ${t("scan.start")}`}
-        </Button>
-        <p className="mt-2 text-center text-[11px] text-muted-foreground">
-          ⚡ {t("scan.cameraOnly")}
-        </p>
+        {todayCard ? (
+          <>
+            <Button onClick={() => { setResultOpen(true); daily.markOpened(); }} className="vz-pill mt-4 w-full bg-gradient-vyzun text-primary-foreground">
+              <Sparkles />{t("scan.viewCard")}
+            </Button>
+            <p role="status" className="mt-2 text-center text-[11px] text-muted-foreground">
+              ✓ {t("scan.doneToday")} · {t("scan.limit")} {left !== null ? formatShiftCountdown(left) : "…"}
+            </p>
+          </>
+        ) : (
+          <>
+            <Button
+              ref={scanButton}
+              onClick={requestCamera}
+              disabled={scanning || (!!session && cloudLatest.isLoading)}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-vyzun py-3.5 font-semibold text-primary-foreground tap active:tap-active disabled:opacity-60"
+            >
+              {scanning ? t("scan.scanning") : `📸 ${t("scan.start")}`}
+            </Button>
+            <p className="mt-2 text-center text-[11px] text-muted-foreground">
+              ⚡ {t("scan.cameraOnly")}
+            </p>
+          </>
+        )}
 
-        {resultOpen && daily.day && (
+        {resultOpen && daily.day && todayCard && live && (
           <AuraCardModal
-            card={dailyCard}
+            card={todayCard}
             live={live}
             palette={palette}
             streak={daily.streakCount}
@@ -302,7 +327,6 @@ function ScanPage() {
             onShared={daily.recordShare}
           />
         )}
-        {card && !resultOpen && <Button variant="outline" className="mt-4 w-full" onClick={() => setResultOpen(true)}><Sparkles />{t("scan.viewCard")}</Button>}
 
         <CrushMatcher />
       </main>

@@ -144,7 +144,9 @@ export const VibeMap = forwardRef<VibeMapHandle, Props>(function VibeMap({ pins,
     setLoading(false);
     let loaded = 0, failed = 0;
     const tries = new WeakMap<object, number>();
-    const tile = L.tileLayer(STREET.url, { maxZoom: MAX_ZOOM, maxNativeZoom: STREET.native, attribution: STREET.attribution, crossOrigin: true, keepBuffer: 3 });
+    // High-density screens load the next zoom level at half size, so street names and labels stay sharp.
+    const retina = L.Browser.retina;
+    const tile = L.tileLayer(STREET.url, { maxZoom: retina ? MAX_ZOOM + 1 : MAX_ZOOM, maxNativeZoom: retina ? STREET.native - 1 : STREET.native, detectRetina: true, attribution: STREET.attribution, crossOrigin: true, keepBuffer: 3 });
     tile.on("loading", () => setLoading(true));
     tile.on("load", () => setLoading(false));
     tile.on("tileload", () => { loaded += 1; failed = 0; setTrouble(false); });
@@ -272,7 +274,7 @@ export const VibeMap = forwardRef<VibeMapHandle, Props>(function VibeMap({ pins,
         const L = (mod as { default?: typeof Leaflet }).default ?? mod;
         const el = box.current;
         if (cancelled || !el) return;
-        // Pinch-to-zoom, scroll zoom and drag-to-pan stay on at all times.
+        // The whole world is reachable: no bounds lock. Pinch-to-zoom, scroll zoom and drag-to-pan stay on at all times.
         const m = L.map(el, { center: [HOME_VIEW.lat, HOME_VIEW.lng], zoom: HOME_VIEW.zoom, minZoom: 2, maxZoom: MAX_ZOOM, zoomControl: false, worldCopyJump: true, dragging: true, touchZoom: true, scrollWheelZoom: true, doubleClickZoom: true });
         m.attributionControl.setPrefix(false);
         m.on("click", (e: Leaflet.LeafletMouseEvent) => { if (live.current.placing) live.current.onPick({ lat: e.latlng.lat, lng: e.latlng.lng }); });

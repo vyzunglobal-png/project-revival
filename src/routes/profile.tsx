@@ -33,7 +33,7 @@ import { usePublicProfile } from "@/lib/social";
 import { useCreatorReels } from "@/lib/reel-feed";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { SafetyMenu } from "@/components/vyzun/SafetyMenu";
+import { ProfileMenu } from "@/components/vyzun/ProfileMenu";
 import { useMyBlocks } from "@/lib/safety-actions";
 import { BackButton } from "@/components/vyzun/BackButton";
 import { VibeListSheet, type VibeKind } from "@/components/vyzun/VibeListSheet";
@@ -187,7 +187,7 @@ function ProfilePage() {
           >
             <QrCode className="h-4 w-4" />
           </Button>
-          {!isSelf && viewed && <SafetyMenu userId={viewed.id} username={viewedHandle} triggerClassName="h-auto w-11 rounded-xl border-glass-border" />}
+          {!isSelf && viewed && <ProfileMenu profile={{ id: viewed.id, username: viewedHandle, displayName: viewedName, avatarUrl: viewedAvatar, vibers: viewed.vibers_count, auraCards: cloudCards.isSuccess ? auraCards.length : null }} triggerClassName="h-auto w-11 rounded-xl border-glass-border" />}
           {isSelf && (
             <Button variant="outline"
               onClick={() => setSheet("settings")}
@@ -328,7 +328,7 @@ function ProfilePage() {
 
       </main>
 
-      <ActionDialog title={qrOpen ? "Your VYZUN QR" : null} description="Share your anonymous inbox." onClose={() => setQrOpen(false)}>{qrLink && <><div className="mx-auto rounded-lg bg-primary-foreground p-4"><QRCodeSVG value={qrLink} size={200} /></div><p className="text-gradient-secret truncate text-sm font-bold">vyzun.app/ask/@{u ?? cloud?.username ?? state.profile.username}</p><Button onClick={async () => { try { await navigator.clipboard.writeText(qrLink); setQrNotice("Link copied"); } catch { setQrNotice("Copy is unavailable. You can select the link above."); } }}>{tr("profile.copyLink")}</Button>{qrNotice && <p role="status" className="text-xs text-cyan">{qrNotice}</p>}</>}</ActionDialog>
+      <ActionDialog title={qrOpen ? "Your VYZUN QR" : null} description="Share your anonymous inbox." onClose={() => setQrOpen(false)}>{qrLink && <><div className="mx-auto rounded-lg bg-primary-foreground p-4"><QRCodeSVG value={qrLink} size={200} /></div><p className="text-gradient truncate text-sm font-bold">vyzun.app/ask/@{u ?? cloud?.username ?? state.profile.username}</p><Button onClick={async () => { try { await navigator.clipboard.writeText(qrLink); setQrNotice("Link copied"); } catch { setQrNotice("Copy is unavailable. You can select the link above."); } }}>{tr("profile.copyLink")}</Button>{qrNotice && <p role="status" className="text-xs text-cyan">{qrNotice}</p>}</>}</ActionDialog>
       <VibeListSheet userId={viewed?.id} username={viewedHandle} kind={vibeList} myId={session?.user.id} onClose={() => setVibeList(null)} onKind={setVibeList} />
       {sheet === "prime" && <Suspense fallback={null}><PrimeSheet open onClose={() => setSheet(null)} /></Suspense>}
       <ReelStudio open={studioOpen} onClose={() => setStudioOpen(false)} />

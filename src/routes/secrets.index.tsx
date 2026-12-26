@@ -27,6 +27,8 @@ import { shouldPrefetchFeed, videoWindow } from "@/lib/feed-pagination";
 import { uploadWithProgress } from "@/lib/upload";
 import { PostVideo } from "@/components/vyzun/PostVideo";
 import { readableVideoDuration } from "@/lib/video-compatibility";
+import { compressImage } from "@/lib/image-compress";
+import { canSubmitPost, mediaMarker, publishErrorMessage, type PublishStage } from "@/lib/vibe-publish";
 
 const CampusRadar = lazy(() => import("@/components/vyzun/CampusRadar").then(m => ({ default: m.CampusRadar })));
 
@@ -96,6 +98,9 @@ function SecretsPage() {
   const [paid, setPaid] = useState<PaidAction | null>(null);
   const [image, setImage] = useState<{ blob: File; previewUrl: string } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  /** Set when the last publish attempt failed; the composer keeps its content so Retry can resend it. */
+  const [canRetry, setCanRetry] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => {
@@ -127,15 +132,29 @@ function SecretsPage() {
   }
 
   async function pickImage(file: File | undefined) {
-    setMediaError(null);
+    setMediaError(null); setCanRetry(false);
     if (!file) return;
-    const problem = file.type.startsWith("video/") ? validateVideoFile(file) : validateImageFile(file);
-    if (problem) { setMediaError(problem); return; }
     if (file.type.startsWith("video/")) {
+      const problem = validateVideoFile(file);
+      if (problem) { setMediaError(problem); return; }
       try { await readableVideoDuration(file); }
       catch (error) { setMediaError(error instanceof Error ? error.message : "That video cannot play."); return; }
+      setImage({ blob: file, previewUrl: URL.createObjectURL(file) });
+      return;
     }
-    setImage({ blob: file, previewUrl: URL.createObjectURL(file) });
+    // Photos are resized and compressed on the device first, so large camera photos upload quickly and reliably.
+    setPreparing(true);
+    try {
+      const mime = (file.type || "").split(";")[0]?.trim().toLowerCase() ?? "";
+      if (!["image/jpeg", "image/png", "image/webp"].includes(mime)) { setMediaError("Only JPEG, PNG, or WebP images are supported."); return; }
+      const ready = await compressImage(file);
+      const problem = validateImageFile(ready);
+      if (problem) { setMediaError(problem); return; }
+      setImage({ blob: ready, previewUrl: URL.createObjectURL(ready) });
+    } catch (error) {
+      console.error("[vibe-feed] photo could not be prepared", error);
+      setMediaError(error instanceof Error ? error.message : "That photo can't be opened.");
+    } finally { setPreparing(false); }
   }
 
   async function post() {
@@ -146,49 +165,67 @@ function SecretsPage() {
     if (posting) return;
     setPosting(true);
     setUploadProgress(0);
+    setMediaError(null); setCanRetry(false);
+    const media = image;
     let uploadedPath: string | null = null;
     let uploadedBucket = POST_MEDIA_BUCKET;
     let postId = "";
-    let uploadedImageUrl: string | null = null;
-    let uploadedVideoUrl: string | null = null;
+    let stage: PublishStage = "moderation";
+    const video = !!media && media.blob.type.startsWith("video/");
     try {
       if (body) {
-        const safe = await moderation({ data: { body } });
+        // The AI safety check always runs for text; one automatic retry covers a brief hiccup.
+        let safe: { allowed: boolean };
+        try { safe = await moderation({ data: { body } }); }
+        catch (first) { console.warn("[vibe-feed] safety check failed once, retrying", first); safe = await moderation({ data: { body } }); }
         if (!safe.allowed) { setMediaError("Bullying or hate speech is prohibited."); return; }
       }
       const id = crypto.randomUUID();
-      if (image) {
-        const video = image.blob.type.startsWith("video/");
+      if (media) {
+        stage = "upload";
         uploadedBucket = video ? REEL_MEDIA_BUCKET : POST_MEDIA_BUCKET;
-        const ext = image.blob.type.split("/")[1]?.split(";")[0]?.replace(/[^a-z0-9]/gi, "") || "bin";
+        const ext = media.blob.type.split("/")[1]?.split(";")[0]?.replace(/[^a-z0-9]/gi, "") || "bin";
         // Anonymous media lives under anon/ with a random name, so its link never carries the uploader's id.
         const folder = anon ? "anon" : session.user.id;
         const path = `${folder}/${anon ? crypto.randomUUID() : id}.${ext}`;
         if (!validateUploadPath(folder, path)) throw new Error("Invalid upload path.");
-        await uploadWithProgress(uploadedBucket, path, image.blob, setUploadProgress);
+        await uploadWithProgress(uploadedBucket, path, media.blob, setUploadProgress);
         uploadedPath = path;
-        const resolved = await resolvePermanentMediaUrl(uploadedBucket, path);
-        if (!isHttpMediaUrl(resolved)) throw new Error("Could not prepare the media link.");
-        if (video) uploadedVideoUrl = resolved;
-        else uploadedImageUrl = resolved;
       }
+      stage = "save";
+      // The row is saved first: private media can only be linked once its post exists, and the feed re-signs links on every read.
+      const marker = uploadedPath ? mediaMarker(uploadedBucket, uploadedPath) : null;
       const { data: saved, error } = await supabase
         .from("vibe_feed")
-        .insert({ id, author_id: session.user.id, body, image_url: uploadedImageUrl, video_url: uploadedVideoUrl, media_path: uploadedPath, media_bucket: uploadedPath ? uploadedBucket : null, is_anonymous: anon, moderation_state: "clean" })
+        .insert({ id, author_id: session.user.id, body, image_url: video ? null : marker, video_url: video ? marker : null, media_path: uploadedPath, media_bucket: uploadedPath ? uploadedBucket : null, is_anonymous: anon, moderation_state: "clean" })
         .select("id")
         .single();
-      if (error || !saved) { setMediaError(safetyErrorMessage(error) ?? "Post could not be published."); return; }
+      if (error || !saved) {
+        console.error("[vibe-feed] post could not be saved", error);
+        setMediaError(safetyErrorMessage(error) ?? publishErrorMessage("save")); setCanRetry(true);
+        return;
+      }
       postId = saved.id;
     }
-    catch { setMediaError("Could not publish right now. Please try again."); return; }
-    finally { if (!postId && uploadedPath) await supabase.storage.from(uploadedBucket).remove([uploadedPath]); setPosting(false); }
+    catch (error) {
+      console.error(`[vibe-feed] publish failed at "${stage}"`, error);
+      setMediaError(publishErrorMessage(stage, error)); setCanRetry(true);
+      return;
+    }
+    finally { if (!postId && uploadedPath) await supabase.storage.from(uploadedBucket).remove([uploadedPath]).catch(() => undefined); setPosting(false); }
+    // Show the new post at once: a fresh private link when it can be made, otherwise the copy still on this device.
+    let shownMedia: string | null = null;
+    if (media && uploadedPath) {
+      shownMedia = await resolvePermanentMediaUrl(uploadedBucket, uploadedPath).catch(() => null);
+      if (!isHttpMediaUrl(shownMedia)) shownMedia = URL.createObjectURL(media.blob);
+    }
     const createdPost = {
       id: postId,
       author: anon ? "anon" : state.profile.username,
       anonymous: anon,
       body,
-      image: uploadedImageUrl,
-      video: uploadedVideoUrl,
+      image: video ? null : shownMedia,
+      video: video ? shownMedia : null,
       createdAt: Date.now(),
       reactions: { vibe: 0, curious: 0, savage: 0, lol: 0 },
       mine: null as ReactionKey | null,
@@ -315,7 +352,13 @@ function SecretsPage() {
                   </button>
                 </div>
               )}
-              {mediaError && <p className="mt-2 text-xs text-destructive">{mediaError}</p>}
+              {preparing && <p role="status" className="mt-2 text-xs text-muted-foreground">Preparing photo…</p>}
+              {mediaError && (
+                <div role="alert" className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-destructive/40 px-3 py-2">
+                  <p className="min-w-0 text-xs text-destructive">{mediaError}</p>
+                  {canRetry && <Button type="button" size="sm" variant="outline" disabled={posting} onClick={() => void post()} className="shrink-0">Retry</Button>}
+                </div>
+              )}
 
               <input
                 ref={fileRef}
@@ -345,7 +388,7 @@ function SecretsPage() {
                 </button>
                 <button
                   onClick={post}
-                  disabled={posting || (!draft.trim() && !image)}
+                  disabled={posting || preparing || !canSubmitPost(draft, !!image)}
                   className="shrink-0 rounded-full bg-gradient-brand px-6 py-3 text-sm font-semibold text-primary-foreground tap active:tap-active disabled:opacity-50"
                 >
                   {posting ? uploadProgress > 0 ? `Uploading ${Math.round(uploadProgress * 100)}%` : "Publishing…" : "Post"}

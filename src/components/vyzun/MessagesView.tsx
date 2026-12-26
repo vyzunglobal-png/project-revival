@@ -1,14 +1,20 @@
+import { haptic } from "@/lib/feedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, BellOff, Pin, ArrowLeft, BadgeCheck, Copy, Crown, MapPin, Phone, Reply, ScanFace, Search, Send, Share2, Trash2, Video, X } from "lucide-react";
+import { Archive, Ban, Bell, BellOff, EyeOff, Flag, MoreHorizontal, Pin, ArrowLeft, BadgeCheck, Copy, Crown, MapPin, Phone, Reply, ScanFace, Search, Send, Share2, ShieldCheck, Trash2, Video, X } from "lucide-react";
+import { toast } from "sonner";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ChatInfoSheet, type SharedItem } from "./ChatInfoSheet";
+import { UserSafetyDialogs, type ReportTarget } from "./UserSafetyDialogs";
+import { auraMatchBanner } from "@/lib/aura-match";
+import { DEFAULT_LOOK, readChatLooks, withinVanishWindow, writeChatLooks, type ChatLook } from "@/lib/chat-look";
 import { Logo } from "./Logo";
 import { ChatAvatar } from "@/components/vyzun/ChatAvatar";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useVyzunSession } from "@/hooks/use-vyzun-session";
 import { useVyzun } from "@/lib/vyzun-store";
-import { SafetyMenu } from "./SafetyMenu";
-import { useMyBlocks } from "@/lib/safety-actions";
+import { useBlockActions, useMyBlocks, useMyRestrictions, useRestrictionActions } from "@/lib/safety-actions";
 import { safetyErrorMessage } from "@/lib/safety";
 import { cn } from "@/lib/utils";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -43,7 +49,7 @@ const ICEBREAKERS = GUIDE_STARTERS;
 type ChatRow = { id: string; kind: string; last_message_at: string | null };
 type ChatMsg = { id: string; body: string | null; attachment?: unknown; sender_id: string; created_at: string; reply_to?: string | null; status?: "sending" | "failed" | undefined };
 type ChatPref = { chat_id: string; muted: boolean; pinned_at: string | null; archived: boolean; cleared_at: string | null };
-type PeopleMap = Record<string, { id: string; username: string; avatar_url: string | null }>;
+type PeopleMap = Record<string, { id: string; username: string; display_name: string | null; avatar_url: string | null }>;
 
 function ago(ts: string | null) {
   if (!ts) return "";
@@ -59,6 +65,15 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
   const { session, loading: sessionLoading } = useVyzunSession();
   const { update } = useVyzun();
   const blocks = useMyBlocks(session?.user.id);
+  const restrictions = useMyRestrictions(session?.user.id);
+  const { setRestriction } = useRestrictionActions(session?.user.id);
+  const { setBlocked } = useBlockActions(session?.user.id);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [threadSearch, setThreadSearch] = useState<string | null>(null);
+  const [report, setReport] = useState<ReportTarget | null>(null);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [looks, setLooks] = useState<Record<string, ChatLook>>({});
+  useEffect(() => { if (session?.user.id) setLooks(readChatLooks(session.user.id)); }, [session?.user.id]);
   const signIn = () => update({ onboarded: false });
   const navigate = useNavigate();
   const cache = useQueryClient();
@@ -93,13 +108,13 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
       if (unreadRows.error) throw unreadRows.error;
       const memberIds = [...new Set((participants.data ?? []).map(row => row.user_id))];
       const { data: profiles, error: profileError } = memberIds.length
-        ? await supabase.from("profiles").select("id,username,avatar_url").in("id", memberIds)
+        ? await supabase.from("profiles").select("id,username,display_name,avatar_url").in("id", memberIds)
         : { data: [], error: null };
       if (profileError) throw profileError;
       const people: PeopleMap = {};
       for (const row of participants.data ?? []) {
         const profile = profiles?.find(item => item.id === row.user_id);
-        if (profile) people[row.chat_id] = { id: profile.id, username: profile.username, avatar_url: profile.avatar_url };
+        if (profile) people[row.chat_id] = { id: profile.id, username: profile.username, display_name: profile.display_name, avatar_url: profile.avatar_url };
       }
       const unread: Record<string, number> = {};
       for (const row of unreadRows.data ?? []) unread[row.chat_id] = (unread[row.chat_id] ?? 0) + 1;
@@ -126,7 +141,7 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
     if (error) { cache.setQueryData(prefsKey, before); setNotice("That change couldn't be saved. Try again."); }
   }
   function startPress(chatId: string) {
-    press.current = { fired: false, timer: window.setTimeout(() => { if (press.current) press.current.fired = true; navigator.vibrate?.(40); setChatMenu(chatId); }, 500) };
+    press.current = { fired: false, timer: window.setTimeout(() => { if (press.current) press.current.fired = true; haptic(40); setChatMenu(chatId); }, 500) };
   }
   function endPress() { if (press.current) window.clearTimeout(press.current.timer); }
   const chatKey = (chatId: string | null) => ["direct-chat", session?.user.id, chatId] as const;
@@ -226,18 +241,19 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
     if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e instanceof DOMException && e.name === "AbortError") return; } }
     await copyText(text);
   }
-  /** Removes the conversation from my list (others keep theirs); optionally unsends my messages first. */
+  /** Removes the conversation from my list only (others keep theirs, and a new message brings it back); optionally unsends my messages first. */
   async function deleteChat(chatId: string, clearMine: boolean) {
     const uid = session?.user.id;
     if (!uid) return;
     setConfirmDelete(null);
-    const key = ["direct-chats", uid];
-    const before = cache.getQueryData<typeof threads.data>(key);
-    cache.setQueryData<typeof threads.data>(key, prev => prev ? { ...prev, chats: prev.chats.filter(c => c.id !== chatId) } : prev);
-    if (clearMine) { const { error } = await supabase.from("chat_messages").delete().eq("chat_id", chatId).eq("sender_id", uid); if (error) { cache.setQueryData(key, before); setNotice("Your messages could not be cleared. The chat was kept."); return; } }
-    const { error } = await supabase.from("chat_participants").delete().eq("chat_id", chatId).eq("user_id", uid);
-    if (error) { cache.setQueryData(key, before); setNotice("The chat couldn't be deleted. Try again."); return; }
+    if (clearMine) {
+      const { error } = await supabase.from("chat_messages").delete().eq("chat_id", chatId).eq("sender_id", uid);
+      if (error) { toast.error("Your messages could not be cleared. The chat was kept."); return; }
+    }
+    await setPref(chatId, { cleared_at: new Date().toISOString(), pinned_at: null, archived: false });
     cache.removeQueries({ queryKey: chatKey(chatId) });
+    if (active === chatId) setActive(null);
+    toast.success("Chat deleted.");
   }
   function onCardTap(chatId: string) {
     if (press.current?.fired) { press.current = null; return; }
@@ -256,6 +272,8 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
     const chats = (threads.data?.chats ?? []).filter(chat => {
       const id = threads.data?.people[chat.id]?.id;
       if (id && blocked?.has(id)) return false;
+      // Restricted people can still write, but their chats stay out of my Messages.
+      if (id && restrictions.data?.restrict.has(id)) return false;
       const pref = p[chat.id];
       // A deleted chat stays gone until someone sends a new message.
       if (pref?.cleared_at && (!chat.last_message_at || chat.last_message_at <= pref.cleared_at)) return false;
@@ -263,7 +281,7 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
     }).sort((a, b) => (p[b.id]?.pinned_at ?? "").localeCompare(p[a.id]?.pinned_at ?? ""));
     if (!query) return chats;
     return chats.filter(chat => (threads.data?.people[chat.id]?.username ?? "").toLowerCase().includes(query));
-  }, [search, threads.data, blocks.data, prefs.data, showArchived]);
+  }, [search, threads.data, blocks.data, restrictions.data, prefs.data, showArchived]);
   const archivedCount = (threads.data?.chats ?? []).filter(c => prefs.data?.[c.id]?.archived).length;
 
   async function send() {
@@ -326,9 +344,54 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
     else setDraft(prompt);
   }
 
+  const person = active && active !== "ai" ? threads.data?.people[active] ?? null : null;
+  const activePref = active ? prefs.data?.[active] : undefined;
+  const activeLook = (active && looks[active]) || DEFAULT_LOOK;
+  const isRestricted = !!person && !!restrictions.data?.restrict.has(person.id);
+  const isBlocked = !!person && !!blocks.data?.has(person.id);
+  const handle = person ? `@${person.username}` : "This person";
+  // Direct chats already show who the person is, and no verified match score exists for them: the banner renders nothing.
+  const matchBanner = auraMatchBanner({ official: active === "ai", anonymous: false, unmasked: true, score: null });
+  const shownMessages = useMemo(() => {
+    const kept = withinVanishWindow(messages.data ?? [], activeLook.vanish, Date.now());
+    const term = threadSearch?.trim().toLowerCase();
+    return term ? kept.filter(message => chatMessageText(message).toLowerCase().includes(term)) : kept;
+  }, [messages.data, activeLook.vanish, threadSearch]);
+  const shared: SharedItem[] = useMemo(() => (messages.data ?? []).flatMap(message => {
+    const attachment = parseAttachment(message.attachment);
+    if (attachment?.type === "reel") return [{ id: message.id, label: attachment.caption || `Reel by @${attachment.creator_username}`, detail: "Reel", reelId: attachment.reel_id }];
+    if (attachment?.type === "aura") return [{ id: message.id, label: attachment.title, detail: `${attachment.score}% Aura` }];
+    return [];
+  }), [messages.data]);
+  function setLook(patch: Partial<ChatLook>) {
+    const uid = session?.user.id;
+    if (!uid || !active) return;
+    setLooks(prev => { const next = { ...prev, [active]: { ...(prev[active] ?? DEFAULT_LOOK), ...patch } }; writeChatLooks(uid, next); return next; });
+  }
+  async function toggleMute() {
+    if (!active) return;
+    const next = !activePref?.muted;
+    await setPref(active, { muted: next });
+    toast.success(next ? "Chat muted." : "Chat unmuted.");
+  }
+  async function toggleRestrict() {
+    if (!person) return;
+    const error = await setRestriction(person.id, "restrict", !isRestricted);
+    if (error) { toast.error(error); return; }
+    if (isRestricted) { toast.success(`${handle} is no longer restricted.`); return; }
+    toast.success(`${handle} is restricted. Their chat is hidden from your Messages, and they aren't told.`);
+    setInfoOpen(false); setActive(null);
+  }
+  async function toggleBlock() {
+    if (!person) return;
+    if (!isBlocked) { setConfirmBlock(true); return; }
+    const error = await setBlocked(person.id, false);
+    if (error) toast.error(error); else toast.success(`${handle} is unblocked.`);
+  }
+
   return <section className={cn("space-y-4", active && "vz-chat-thread")}>
     {!active ? <>
-      <button onClick={() => openAI()} className="glass-card relative w-full p-4 text-left shadow-[var(--glow-neon)] tap active:tap-active">
+      <button onClick={() => openAI()} className="glass-card relative w-full p-4 text-left tap active:tap-active">
         <span aria-hidden className="bg-gradient-secret absolute right-3 top-3 rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wider text-primary-foreground">PINNED ›</span>
         <div className="flex items-center gap-3">
           <Logo className="h-14 w-14 shrink-0 rounded-[24%] object-cover" />
@@ -338,7 +401,6 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
           </span>
         </div>
       </button>
-      <div className="flex flex-wrap gap-2" aria-label="Icebreaker prompts">{ICEBREAKERS.map(prompt => <button key={prompt} onClick={() => openAI(prompt)} className="rounded-full border border-glass-border px-3 py-1.5 text-xs tap active:tap-active hover:border-cyan/60">{prompt}</button>)}</div>
       <label className="neon-search flex items-center gap-2 px-4 py-2.5">
         <Search className="h-4 w-4 shrink-0 text-cyan" />
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search chats" aria-label="Search chats" maxLength={30} className="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
@@ -352,7 +414,7 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
         const person = threads.data?.people[thread.id];
         const unread = threads.data?.unread[thread.id] ?? 0;
         const pref = prefs.data?.[thread.id];
-        return <Button key={thread.id} variant="outline" onPointerDown={() => prefetchChatThread(cache, thread.id)} onTouchStart={() => startPress(thread.id)} onTouchEnd={endPress} onTouchMove={endPress} onContextMenu={e => { e.preventDefault(); endPress(); navigator.vibrate?.(40); setChatMenu(thread.id); }} onClick={() => onCardTap(thread.id)} aria-label={`Chat with ${person?.username ? `@${person.username}` : "private chat"} · hold for options`} className="glass-surface vz-no-select h-auto w-full justify-start gap-3 rounded-2xl p-3">
+        return <Button key={thread.id} variant="outline" onPointerDown={() => prefetchChatThread(cache, thread.id)} onTouchStart={() => startPress(thread.id)} onTouchEnd={endPress} onTouchMove={endPress} onContextMenu={e => { e.preventDefault(); endPress(); haptic(40); setChatMenu(thread.id); }} onClick={() => onCardTap(thread.id)} aria-label={`Chat with ${person?.username ? `@${person.username}` : "private chat"} · hold for options`} className="glass-surface vz-no-select h-auto w-full justify-start gap-3 rounded-2xl p-3">
           <ChatAvatar username={person?.username} avatarUrl={person?.avatar_url} />
           <span className="min-w-0 flex-1 text-left"><span className="block truncate text-sm font-semibold">{person?.username ? `@${person.username}` : `Private chat ${i + 1}`}</span>{thread.last_message_at && <span className="block text-[11px] text-muted-foreground">Active {ago(thread.last_message_at)} ago</span>}</span>
           {pref?.pinned_at && <Pin aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-cyan" />}
@@ -361,21 +423,46 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
         </Button>;
       })}
     </> : <>
-      <div className="vz-sticky-head flex items-center justify-between gap-3"><Button variant="ghost" size="sm" onClick={() => { setActive(null); setNotice(null); }}><ArrowLeft className="h-4 w-4" />All chats</Button><h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">{active === "ai" ? <><Logo className="h-9 w-9 shrink-0 rounded-[24%] object-cover" /><span className="truncate">VYZUN AI</span></> : threads.data?.people[active]?.username ? <Link to="/profile" search={{ u: threads.data.people[active]!.username }} aria-label={`Open @${threads.data.people[active]!.username}'s profile`} className="flex min-w-0 items-center gap-2 active:opacity-80"><ChatAvatar username={threads.data.people[active]!.username} avatarUrl={threads.data.people[active]!.avatar_url} className="h-9 w-9 text-sm" /><span className="truncate">@{threads.data.people[active]!.username}</span></Link> : <><ChatAvatar className="h-9 w-9 text-sm" /><span className="truncate">Private chat</span></>}</h2>{active !== "ai" && <div className="flex gap-1"><SafetyMenu userId={threads.data?.people[active]?.id} username={threads.data?.people[active]?.username} chatId={active} onBlocked={() => { const name = threads.data?.people[active]?.username; setActive(null); setNotice(`${name ? `@${name}` : "This person"} is blocked. They can't message you, and you won't see their Reels.`); }} /><Button variant="outline" size="icon" aria-label="Audio call" onClick={() => setNotice("Calling is not connected yet. No call was placed.")}><Phone className="h-4 w-4" /></Button><Button variant="outline" size="icon" aria-label="Video call" onClick={() => setNotice("Video calling is not connected yet. No call was placed.")}><Video className="h-4 w-4" /></Button></div>}</div>
+      <div className="vz-sticky-head grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
+        <Button variant="ghost" size="icon" aria-label="Back to all chats" onClick={() => { setActive(null); setNotice(null); setThreadSearch(null); setInfoOpen(false); }}><ArrowLeft className="h-5 w-5" /></Button>
+        {active === "ai"
+          ? <h2 className="flex min-w-0 items-center gap-2"><Logo className="h-9 w-9 shrink-0 rounded-[24%] object-cover" /><span className="min-w-0"><span className="block truncate text-sm font-semibold">VYZUN AI</span><span className="block truncate text-[11px] text-muted-foreground">Verified Vibe Guide</span></span></h2>
+          : <button type="button" disabled={!person} onClick={() => setInfoOpen(true)} aria-label={person ? `Chat info for ${person.display_name || person.username}` : "Chat info"} className="flex min-w-0 items-center gap-2 text-left active:opacity-80">
+              <ChatAvatar username={person?.username} avatarUrl={person?.avatar_url} className="h-9 w-9 text-sm" />
+              <span className="min-w-0"><span className="block truncate text-sm font-semibold">{person ? person.display_name || person.username : "Private chat"}</span>{person && <span className="block truncate text-[11px] text-muted-foreground">@{person.username}</span>}</span>
+            </button>}
+        {active === "ai" ? <span className="w-9" aria-hidden /> : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="More options"><MoreHorizontal className="h-5 w-5" /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem onSelect={() => toast("Audio calls aren't switched on yet. No call was placed.")}><Phone />Audio call</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => toast("Video calls aren't switched on yet. No call was placed.")}><Video />Video call</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void toggleMute()}>{activePref?.muted ? <Bell /> : <BellOff />}{activePref?.muted ? "Unmute" : "Mute"}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setInfoOpen(true)}><ShieldCheck />Privacy & safety</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={!person} onSelect={() => void toggleRestrict()}><EyeOff />{isRestricted ? "Unrestrict" : "Restrict"}</DropdownMenuItem>
+              <DropdownMenuItem disabled={!person} onSelect={() => void toggleBlock()} className="text-destructive"><Ban />{isBlocked ? "Unblock" : "Block"}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setReport(person ? { kind: "user", targetId: person.id } : { kind: "chat", targetId: active })}><Flag />Report</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setConfirmDelete(active)} className="text-destructive"><Trash2 />Delete chat</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      {active !== "ai" && threadSearch !== null && <label className="neon-search flex items-center gap-2 px-4"><Search className="h-4 w-4 shrink-0 text-muted-foreground" /><input autoFocus value={threadSearch} onChange={event => setThreadSearch(event.target.value)} placeholder="Search in this chat" aria-label="Search in this chat" maxLength={60} className="w-full min-w-0 bg-transparent py-2 text-sm outline-hidden placeholder:text-muted-foreground" /><button type="button" aria-label="Close search" onClick={() => setThreadSearch(null)} className="grid h-7 w-7 shrink-0 place-items-center text-muted-foreground"><X className="h-4 w-4" /></button></label>}
       {active === "ai" ? <>
         <div className="chat-ambience rounded-lg border border-magenta/30 p-4"><p className="text-sm leading-relaxed">Hey, I’m VYZUN AI ✨ your Verified Vibe Guide. Ask me anything — or say “take me to the map”, “open reels” or “go to my profile” and I’ll take you there.</p><div className="mt-3 flex flex-wrap gap-2">{ICEBREAKERS.map(prompt => <Button key={prompt} size="sm" variant="outline" className="h-auto whitespace-normal rounded-full text-left text-xs" onClick={() => openAI(prompt)}>{prompt}</Button>)}</div><GuideActions actions={["map", "scan", "halo"]} onHalo={() => setPaid(VIP_HALO)} /></div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="AI task">{TASKS.map(t => <Button key={t.key} size="sm" variant={task === t.key ? "default" : "outline"} onClick={() => setTask(t.key)}>{t.label}</Button>)}</div>
         <div className="min-h-40 space-y-4" aria-live="polite">{answers.map((answer, i) => <div key={i} className="space-y-2"><p className="vz-bubble-out ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm">{answer.prompt}</p><div className="w-fit max-w-[90%] rounded-2xl rounded-bl-md border border-glass-border px-4 py-3">{answer.text ? <p className="whitespace-pre-wrap text-sm leading-relaxed">{answer.text}</p> : <span role="status" aria-label="VYZUN AI is typing" className="vz-typing inline-flex py-1"><span /><span /><span /></span>}{answer.actions && <GuideActions actions={answer.actions} onHalo={() => setPaid(VIP_HALO)} />}{answer.nav && <Button size="sm" variant="aiCta" className="mt-3" onClick={() => goTo(answer.nav!)}>Open {NAV_DESTINATIONS[answer.nav].label}</Button>}</div></div>)}<div ref={bottom} /></div>
         <form onSubmit={e => { e.preventDefault(); void send(); }} className="flex items-end gap-2"><textarea value={draft} onChange={e => setDraft(e.target.value)} maxLength={2000} rows={2} aria-label="Message VYZUN AI" placeholder={task === "guide" ? "Ask anything — or say “open reels”…" : "What are you creating?"} className="min-w-0 flex-1 resize-none rounded-xl border border-glass-border bg-background px-3 py-2 text-sm" /><Button type="submit" aria-label="Send to VYZUN AI" disabled={busy || !draft.trim()} className="bg-gradient-brand h-11 w-11 shrink-0 rounded-full p-0"><Send className="h-4 w-4" /></Button></form>
       </> : <>
-        <div className="vz-mini-capsule flex h-8 items-center gap-2 rounded-full pl-3 pr-1 text-[11px]">
-          <span className="min-w-0 flex-1 truncate font-semibold text-cyan" title="Compatibility needs both participants’ shared Aura Cards.">✨ Aura Match · —</span>
-          <button type="button" onClick={() => setPaid({ title: "Instant Identity Unmask", price: "$4.99", description: "Identity is revealed only with both participants’ consent and a verified mutual match.", blocked: "No verified mutual match is available" })} className="bg-gradient-brand h-6 shrink-0 rounded-full px-2.5 font-bold text-primary-foreground active:scale-95">$4.99 Unmask</button>
-        </div>
+        {matchBanner && <div className="vz-mini-capsule flex h-8 items-center gap-2 rounded-full pl-3 pr-1 text-[11px]">
+          <span className="min-w-0 flex-1 truncate font-semibold text-cyan">✨ Aura Match · {matchBanner.score}%</span>
+          <button type="button" onClick={() => setPaid({ title: "Instant Identity Unmask", price: "$4.99", description: "Identity is revealed only with both participants’ consent and a verified mutual match." })} className="bg-gradient-brand h-6 shrink-0 rounded-full px-2.5 font-bold text-primary-foreground active:scale-95">$4.99 Unmask</button>
+        </div>}
         {messages.isLoading && <div role="status" aria-label="Loading messages" className="space-y-2">{[60, 40, 70].map((w, i) => <span key={i} className={cn("vz-shimmer h-9 rounded-2xl", i % 2 && "ml-auto")} style={{ width: `${w}%` }} />)}</div>}
         {messages.isError && <p role="alert" className="text-sm text-destructive">Messages could not be loaded.</p>}
-        {messages.isSuccess && messages.data.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Say hi 👋 Messages arrive live.</p>}
-        <div className="space-y-2" aria-live="polite">{messages.data?.map(message => {
+        {messages.isSuccess && shownMessages.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">{threadSearch?.trim() ? "No messages match that search." : messages.data.length ? "Older messages are hidden by Disappearing messages." : "Say hi 👋 Messages arrive live."}</p>}
+        <div className={cn("space-y-2", `vz-tint-${activeLook.tint}`)} aria-live="polite">{shownMessages.map(message => {
           const mine = message.sender_id === session?.user.id;
           return <div key={message.id} className={cn("flex max-w-[90%] flex-col", mine && "ml-auto items-end")}>
             {!parseAttachment(message.attachment) && <MessageActionTrigger onActions={() => setMenuFor(message)} className={cn("vz-msg-bubble block whitespace-pre-wrap rounded-2xl border border-glass-border px-4 py-2.5 text-left text-sm", mine && "vz-bubble-out rounded-br-md", message.status === "sending" && "opacity-70")}>
@@ -417,6 +504,8 @@ export function MessagesView({ startWith }: { startWith?: string } = {}) {
         ].map(({ label, icon: Icon, run, ...rest }) => <Button variant="ghost" key={label} role="menuitem" onClick={() => { run(); setMenuFor(null); }} className={cn("h-auto w-full justify-start gap-3 rounded-2xl px-3 py-3 text-sm font-medium active:bg-muted", "danger" in rest && "text-destructive")}><Icon className="h-4 w-4" />{label}</Button>)}
       </div>
     </div>}
+    <ChatInfoSheet person={infoOpen ? person : null} onClose={() => setInfoOpen(false)} muted={!!activePref?.muted} onMute={() => void toggleMute()} look={activeLook} onLook={setLook} shared={shared} onSearch={() => setThreadSearch("")} restricted={isRestricted} blocked={isBlocked} onRestrict={() => void toggleRestrict()} onBlock={() => void toggleBlock()} onReport={() => { if (person) setReport({ kind: "user", targetId: person.id }); }} />
+    <UserSafetyDialogs me={session?.user.id} userId={person?.id} handle={handle} report={report} onReportClose={() => setReport(null)} confirmBlock={confirmBlock} onBlockClose={() => setConfirmBlock(false)} onBlocked={() => { setInfoOpen(false); setActive(null); }} />
     <ActionDialog title={confirmDelete ? "Delete this chat?" : null} description="The conversation is removed from your Messages. Clearing also unsends every message you sent in it." onClose={() => setConfirmDelete(null)}>
       {confirmDelete && <div className="grid gap-2">
         <Button variant="destructive" onClick={() => void deleteChat(confirmDelete, false)}>Delete Full Chat</Button>

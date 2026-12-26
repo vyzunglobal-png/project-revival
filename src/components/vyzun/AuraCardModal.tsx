@@ -139,41 +139,46 @@ export function AuraCardModal({
   return (
     <div role="dialog" aria-modal="true" aria-label="Today's 3D Aura Card" className="aura-scope aura-overlay fixed inset-0 z-[60] overflow-y-auto px-4 pb-28 pt-4">
       <section className="anim-rise mx-auto max-w-sm">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-display text-xl font-bold">Your Aura Card</h2>
-          <Button variant="ghost" onClick={onClose} className="text-sm text-muted-foreground">Close</Button>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-display text-xl font-bold text-foreground">Your Aura Card</h2>
+          <Button variant="ghost" onClick={onClose} className="h-9 text-sm text-foreground">Close</Button>
         </div>
 
         <AuraCardView ref={cardRef} card={card} username={username} prime={state.profile.prime} live={live} palette={palette} streak={streak} />
 
-        <div className="mt-6 grid grid-cols-[1fr_auto] gap-3">
-          <button onClick={onStory} disabled={busy !== null} className="aura-cta-story flex h-14 items-center justify-center gap-2.5 rounded-full font-display text-base font-bold tracking-wide disabled:opacity-60">
-            <Share2 className="h-5 w-5" /> {busy === "story" ? "PREPARING…" : "SHARE TO STORY"}
+        <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+          <button onClick={onStory} disabled={busy !== null} className="vz-pill aura-cta-story font-display tracking-wide">
+            <Share2 className="h-4 w-4" /> {busy === "story" ? "PREPARING…" : "SHARE TO STORY"}
           </button>
-          <button onClick={onSave} disabled={busy !== null} className="aura-cta-save flex h-14 items-center justify-center gap-2 rounded-full px-7 font-display text-base font-bold disabled:opacity-60">
-            <Download className="h-5 w-5" /> {busy === "save" ? "…" : "SAVE"}
+          <button onClick={onSave} disabled={busy !== null} className="vz-pill aura-cta-save px-5 font-display">
+            <Download className="h-4 w-4" /> {busy === "save" ? "…" : "SAVE"}
           </button>
         </div>
-        <Button onClick={() => setSendOpen(true)} className="bg-gradient-vyzun mt-3 h-12 w-full rounded-full font-semibold"><Send className="h-4 w-4" /> Beat my Aura ➔ Send to a friend</Button>
-        <p className="mt-2.5 text-center text-sm font-medium">🔥 {streak} day streak · scan, answer or share daily to grow it</p>
+        <button onClick={() => setSendOpen(true)} className="vz-pill bg-gradient-vyzun mt-2 w-full text-primary-foreground"><Send className="h-4 w-4" /> Beat my Aura ➔ Send to a friend</button>
+        <p className="mt-2.5 text-center text-xs font-semibold text-foreground">🔥 {streak} day streak · scan, answer or share daily to grow it</p>
         {left !== null && <p className="mt-1 text-center text-xs font-semibold text-cyan">⏳ Next Aura Shift in {formatShiftCountdown(left)}</p>}
-        <form onSubmit={e => { e.preventDefault(); void answerMood(); }} className="glass-card mt-4 p-3">
-          <label htmlFor="campus-mood" className="text-xs font-semibold text-magenta">Campus Mood · {live.prompt}</label>
-          <div className="mt-2 flex gap-2"><input id="campus-mood" value={mood} onChange={e => setMood(e.target.value.slice(0, 300))} placeholder="Your answer…" className="min-w-0 flex-1 rounded-xl border border-glass-border bg-transparent px-3 py-2 text-sm outline-none" /><Button type="submit" disabled={moodBusy || !mood.trim()} className="shrink-0">{moodBusy ? "…" : "Answer"}</Button></div>
+        <form onSubmit={e => { e.preventDefault(); void answerMood(); }} className="aura-mood-card mt-3 p-2.5">
+          <label htmlFor="campus-mood" className="block text-xs font-semibold leading-snug text-foreground"><span className="text-magenta">Campus Mood</span> · {live.prompt}</label>
+          <div className="mt-2 flex gap-2">
+            <input id="campus-mood" value={mood} onChange={e => setMood(e.target.value.slice(0, 300))} placeholder="Your answer…" className="h-9 min-w-0 flex-1 rounded-full border border-glass-border bg-background/70 px-3.5 text-sm text-foreground outline-hidden placeholder:text-muted-foreground focus:border-cyan/60" />
+            <button type="submit" disabled={moodBusy || !mood.trim()} className="vz-pill bg-gradient-vyzun h-9 shrink-0 px-4 text-primary-foreground">{moodBusy ? "…" : "Answer"}</button>
+          </div>
           <p className="mt-1.5 text-[11px] text-muted-foreground">Posts anonymously to the Vibe Feed.</p>
         </form>
 
-        <button onClick={() => setPaid(BOOST)} className="aura-cta-boost mt-4 flex h-14 w-full items-center justify-center gap-2.5 rounded-full font-display text-base font-semibold">
-          <Zap className="h-5 w-5 text-cyan" /> $2.99 · Boost Campus Aura Points
+        <button onClick={() => setPaid(BOOST)} className="vz-pill aura-cta-boost mt-2 w-full font-display text-foreground">
+          <Zap className="h-4 w-4 text-cyan" /> $2.99 · Boost Campus Aura Points
         </button>
-        <Button variant="outline" onClick={onPost} disabled={busy !== null} className="mt-3 h-12 w-full rounded-full border-glass-border bg-transparent text-muted-foreground">
-          <Send className="h-4 w-4" /> {busy === "post" ? "Posting…" : "Post to Vibe Feed"}
-        </Button>
-        <Button variant="ghost" onClick={onReminder} className="mt-2 w-full text-xs text-muted-foreground">
-          <Bell className="h-4 w-4" /> Morning Vibe reminder
-        </Button>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <button onClick={onPost} disabled={busy !== null} className="vz-pill vz-pill-frost">
+            <Send className="h-4 w-4" /> {busy === "post" ? "Posting…" : "Post to Vibe Feed"}
+          </button>
+          <button onClick={onReminder} className="vz-pill vz-pill-frost">
+            <Bell className="h-4 w-4" /> Morning reminder
+          </button>
+        </div>
 
-        {notice && <p aria-live="polite" className="mt-2 rounded-xl border border-glass-border px-3 py-2 text-center text-xs">{notice}</p>}
+        {notice && <p aria-live="polite" className="mt-2 rounded-xl border border-glass-border bg-background/70 px-3 py-2 text-center text-xs text-foreground">{notice}</p>}
         <p className="mt-3 text-center text-[11px] text-muted-foreground">Today's vibe used {shaped} on this device{activity.sharedToday ? " · shared today" : ""}. Refreshes at midnight.</p>
         <p className="mt-1 text-center text-[11px] text-muted-foreground">Entertainment reading · not a measured personality or campus ranking.</p>
       </section>
@@ -187,17 +192,17 @@ export function AuraCardModal({
       </div>
 
       {story && (
-        <div role="dialog" aria-modal="true" aria-label="Story preview" className="aura-overlay fixed inset-0 z-[65] flex flex-col items-center justify-center gap-4 p-5">
+        <div role="dialog" aria-modal="true" aria-label="Story preview" className="aura-overlay fixed inset-0 z-[65] flex flex-col items-center justify-center gap-3 p-5 text-foreground">
           <div className="flex w-full max-w-xs items-center justify-between">
             <p className="font-display text-base font-bold">Story preview · 9:16</p>
             <Button variant="ghost" size="icon" onClick={() => setStory(null)} aria-label="Close preview"><X className="h-5 w-5" /></Button>
           </div>
           <img src={story.dataUrl} alt="Your Aura story preview" className="max-h-[62dvh] rounded-2xl shadow-[var(--glow-neon)]" />
           <div className="grid w-full max-w-xs grid-cols-[1fr_auto] gap-3">
-            <button onClick={onShareNow} disabled={busy !== null} className="aura-cta-story flex h-12 items-center justify-center gap-2 rounded-full font-display font-bold disabled:opacity-60">
+            <button onClick={onShareNow} disabled={busy !== null} className="vz-pill aura-cta-story font-display">
               <Share2 className="h-4 w-4" /> {busy === "share" ? "Opening…" : "Share now"}
             </button>
-            <button onClick={onSave} disabled={busy !== null} className="aura-cta-save flex h-12 items-center justify-center gap-2 rounded-full px-5 font-display font-bold disabled:opacity-60">
+            <button onClick={onSave} disabled={busy !== null} className="vz-pill aura-cta-save px-5 font-display">
               <Download className="h-4 w-4" /> Save
             </button>
           </div>

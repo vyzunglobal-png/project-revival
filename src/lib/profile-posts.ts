@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
+const httpOnly = (value: string) => (/^https?:\/\//i.test(value) ? value : null);
+
 export type ProfilePost = { id: string; body: string; image: string | null; video: string | null; createdAt: number };
 
 /** A person's public (never anonymous) Vibe Feed posts, newest first, with fresh media links. */
@@ -19,7 +21,7 @@ export function useProfilePosts(userId?: string) {
       }
       return rows.map(r => {
         const media = r.media_path && r.media_bucket ? urls.get(`${r.media_bucket}/${r.media_path}`) ?? null : null;
-        return { id: r.id, body: r.body, image: r.image_url ? media ?? r.image_url : null, video: r.video_url ? media ?? r.video_url : null, createdAt: Date.parse(r.created_at) };
+        return { id: r.id, body: r.body, image: r.image_url ? media ?? httpOnly(r.image_url) : null, video: r.video_url ? media ?? httpOnly(r.video_url) : null, createdAt: Date.parse(r.created_at) };
       });
     },
   });

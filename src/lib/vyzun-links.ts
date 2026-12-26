@@ -40,3 +40,26 @@ export function inviteLink(origin: string, username: string) {
 }
 
 export const INVITE_STORAGE_KEY = "vyzun.invite.ref";
+
+/** Profile handles: 2–30 letters, digits, dots or underscores, with or without a leading @. */
+export function normalizeHandle(raw: string): string | null {
+  const handle = raw.trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z0-9._]{2,30}$/.test(handle) ? handle : null;
+}
+/** Public profile address: /<handle> on the running origin, which is https://vyzun.app/<handle> on the live domain. */
+export function profilePath(username: string) {
+  return `/${normalizeHandle(username) ?? ""}`;
+}
+export function profileLink(origin: string, username: string) {
+  return new URL(profilePath(username), origin).href;
+}
+/** How a profile address is written on cards and previews. */
+export function profileDisplayLink(username: string) {
+  return `vyzun.app/@${normalizeHandle(username) ?? username.replace(/^@/, "")}`;
+}
+/** What a shared profile carries into WhatsApp, Instagram, X and Messages. */
+export function profileSharePayload(origin: string, profile: { username: string; displayName?: string | null | undefined; vibers?: number | null | undefined }) {
+  const name = profile.displayName?.trim() || profile.username;
+  const vibers = typeof profile.vibers === "number" ? ` · ${profile.vibers} ${profile.vibers === 1 ? "Viber" : "Vibers"}` : "";
+  return { title: `${name} (@${profile.username}) on VYZUN`, text: `Vibe with ${name} (@${profile.username}) on VYZUN${vibers}`, url: profileLink(origin, profile.username) };
+}

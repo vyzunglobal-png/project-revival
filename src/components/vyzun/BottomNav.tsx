@@ -2,6 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ghost, ScanFace, User, Video } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { uiSound } from "@/lib/feedback";
 import { useT } from "@/lib/vyzun-store";
 import { useVyzunSession } from "@/hooks/use-vyzun-session";
 import { prefetchProfile, prefetchReelFeed } from "@/lib/prefetch";
@@ -21,6 +22,7 @@ export function BottomNav() {
   const { session, profile } = useVyzunSession();
 
   function onTabPointerDown(to: string) {
+    uiSound();
     if (to === "/reels") prefetchReelFeed(queryClient, "For You", session?.user.id);
     else if (to === "/profile" && profile?.username) prefetchProfile(queryClient, profile.username);
   }

@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { applyReadThrough } from "@/lib/notification-read";
 import { Bell } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { myRestrictionsKey, useMyRestrictions } from "@/lib/safety-actions";
 
 export type Note = { id: string; title: string; body: string | null; is_read: boolean; created_at: string; category?: string; actor_id?: string | null; payload?: unknown };
 export const notificationsKey = (uid?: string) => ["notifications", uid] as const;
@@ -52,8 +53,9 @@ export function useNotifications(uid?: string, live = false) {
         const row = applyReadThrough([raw], cache.getQueryData<string>(readThroughKey(uid)), visible)[0];
         if (!row) return;
         cache.setQueryData<Note[]>(notificationsKey(uid), prev => (prev?.some(n => n.id === row.id) ? prev : [row, ...(prev ?? [])].slice(0, 30)));
+        const muted = cache.getQueryData<{ mute: Set<string> }>(myRestrictionsKey(uid))?.mute;
         if (visible) clearNotifications(cache, uid);
-        else toast(row.title, row.body ? { description: row.body } : undefined);
+        else if (!(row.actor_id && muted?.has(row.actor_id))) toast(row.title, row.body ? { description: row.body } : undefined);
       })
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "notifications", filter: `user_id=eq.${uid}` }, payload => {
         const row = payload.new as Note;
@@ -62,7 +64,10 @@ export function useNotifications(uid?: string, live = false) {
       .subscribe();
     return () => { void supabase.removeChannel(ch); };
   }, [uid, live, cache]);
-  return query;
+  // Activity from people I muted stays out of my notifications.
+  const muted = useMyRestrictions(uid).data?.mute;
+  const data = useMemo(() => (muted?.size ? query.data?.filter(note => !(note.actor_id && muted.has(note.actor_id))) : query.data), [query.data, muted]);
+  return { ...query, data };
 }
 
 /** One app-wide live subscription: new Vibers, messages, Reel likes/comments and Secret drops arrive instantly. */
@@ -82,7 +87,7 @@ export function NotificationsSheet({ open, onClose, uid, onSignIn }: { open: boo
           {!uid && <button onClick={onSignIn} className="bg-gradient-brand w-full rounded-full py-2.5 text-sm font-semibold text-primary-foreground">Sign in to see notifications</button>}
           {uid && notes.isLoading && <div className="h-14 animate-pulse rounded-xl bg-muted" />}
           {uid && notes.isError && <p className="text-sm text-destructive">Notifications couldn't load.</p>}
-          {uid && notes.isSuccess && notes.data.length === 0 && <div className="flex flex-col items-center gap-2 py-10 text-muted-foreground"><Bell className="h-8 w-8" /><p className="text-sm">You're all caught up.</p></div>}
+          {uid && notes.isSuccess && (notes.data?.length ?? 0) === 0 && <div className="flex flex-col items-center gap-2 py-10 text-muted-foreground"><Bell className="h-8 w-8" /><p className="text-sm">You're all caught up.</p></div>}
           {notes.data?.map(n => (
             <div key={n.id} className="rounded-xl border border-glass-border p-3">
               <p className="text-sm font-semibold">{n.title}</p>

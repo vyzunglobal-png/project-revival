@@ -9,6 +9,8 @@ export type VibePage = { items: VibeFeedItem[]; nextCursor: FeedCursor | undefin
 export const vibeFeedKey = (userId?: string) => ["vibe-feed", userId] as const;
 export const sharedVibePostKey = (postId: string, userId?: string) => ["vibe-post", postId, userId] as const;
 const POST_COLUMNS = "id,public_author_id,body,image_url,video_url,media_path,media_bucket,is_anonymous,created_at";
+/** Media columns may hold a storage marker instead of a link; only real links are ever shown as a fallback. */
+const httpOnly = (value: string) => (/^https?:\/\//i.test(value) ? value : null);
 type PostRow = { id: string; public_author_id: string | null; body: string; image_url: string | null; video_url: string | null; media_path: string | null; media_bucket: string | null; is_anonymous: boolean; created_at: string };
 
 /** Adds authors, reactions, signed media links and the viewer's saved/own flags; drops posts the viewer hid. */
@@ -49,7 +51,7 @@ async function hydratePosts(rows: PostRow[], userId: string | undefined, keepHid
     const media = row.media_path && row.media_bucket ? urls.get(`${row.media_bucket}/${row.media_path}`) ?? null : null;
     return {
       id: row.id, author: row.is_anonymous ? "anon" : (row.public_author_id && authors.get(row.public_author_id)) || "creator", anonymous: row.is_anonymous,
-      body: row.body, image: row.image_url ? media ?? row.image_url : null, video: row.video_url ? media ?? row.video_url : null,
+      body: row.body, image: row.image_url ? media ?? httpOnly(row.image_url) : null, video: row.video_url ? media ?? httpOnly(row.video_url) : null,
       createdAt: new Date(row.created_at).getTime(), reactions: counts.get(row.id) ?? { vibe: 0, curious: 0, savage: 0, lol: 0 }, mine: myReactions.get(row.id) ?? null,
       saved: savedIds.has(row.id), own: ownIds.has(row.id),
     } satisfies VibeFeedItem;
