@@ -54,3 +54,14 @@
 - [ ] 6 Campus Map controls
 - [ ] 7 Settings fully wired + Support & Legal hub
 - [ ] 8 Profile "..." menu and profile sharing
+
+# Final polish, zero-delay and full-functionality pass (27 Dec 2026)
+- [ ] P0 Zero dead clicks, instant press feedback (touch-action, active states)
+- [ ] P1 Vibe With / Vibing button: no glow, no truncation, gradient → flat neutral when active (Profile + Reels)
+- [ ] P2 Profile "..." sheet: 7 items optimistic + persisted + synced with Settings lists
+- [ ] P3 Vibe Feed: "Show on my profile" toggle + image crop/zoom editor
+- [ ] P4 Chat thread layout: fixed header/composer, bubble alignment/wrapping, growing textarea, keyboard stays open
+- [ ] P5 Chat controls: + tray, call modals, delete chat with 2 options, Chat Info
+- [ ] P6 Campus Map: Boost back inside the map, 2 pills under it, richer worldwide map style
+- [ ] P7 Settings: Saved posts, Blocked, Muted, Restricted, Reported history views
+- [ ] P8 Speed: fewer re-renders, tab prefetch, lazy heavy views, no heavy blur/shadow animation
